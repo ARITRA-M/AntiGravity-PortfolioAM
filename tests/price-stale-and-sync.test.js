@@ -6,7 +6,7 @@ const vm = require('vm');
 const { execSync } = require('child_process');
 const { pullFromCloud } = require('../scripts/git-sync');
 
-function loadApiHelpers() {
+function loadApiHelpers(extraGlobals = {}) {
   const apiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'api.js'), 'utf-8');
   const sandbox = {
     console,
@@ -17,6 +17,7 @@ function loadApiHelpers() {
     URL,
     localStorage: { getItem: () => null, setItem: () => {} },
     window: { __staticMode: true },
+    ...extraGlobals,
   };
   vm.createContext(sandbox);
   vm.runInContext(apiSrc, sandbox);
@@ -123,6 +124,36 @@ function testPullFromCloudOnFeatureBranch() {
   }
 }
 
+function testMfDirectLatestAndSchemeResolution() {
+  const api = loadApiHelpers({
+    MF_SCHEME_CODES: {
+      'HDFC Small Cap Fund Direct- Growth': 130503,
+      'Axis Midcap Direct Plan-Growth': 120505,
+      'Quant Mid Cap Fund Direct-Growth': 120841,
+      'Excluded Scheme': null,
+    },
+  });
+
+  const direct = api.buildDirectUrl('live-mf-nav', '130503');
+  assert.strictEqual(direct.url, 'https://api.mfapi.in/mf/130503/latest',
+    'live-mf-nav direct URL should use lightweight /latest endpoint');
+  assert.strictEqual(direct.directCors, true);
+
+  assert.strictEqual(api.resolveMfSchemeCode('HDFC Small Cap Fund Direct- Growth'), 130503);
+  assert.strictEqual(api.resolveMfSchemeCode('HDFC Small Cap Fund Direct - Growth'), 130503,
+    'normalized lookup should match despite spacing variations');
+  assert.strictEqual(api.resolveMfSchemeCode('Excluded Scheme'), null,
+    'explicit null exclusions must be preserved');
+
+  for (const workerFile of ['_worker.js', path.join('cloudflare-worker', 'worker.js')]) {
+    const src = fs.readFileSync(path.join(__dirname, '..', workerFile), 'utf-8');
+    assert.ok(src.includes("'api.mfapi.in'"), `${workerFile} ALLOWED_HOSTS should allow api.mfapi.in`);
+  }
+
+  console.log('  ✓ MF /latest endpoint, normalized scheme resolution, and Worker allowlist verified');
+}
+
 testSymbolAliasAndStaleDetection();
+testMfDirectLatestAndSchemeResolution();
 testPullFromCloudOnFeatureBranch();
 console.log('\nAll price-stale & cloud-sync tests passed!');

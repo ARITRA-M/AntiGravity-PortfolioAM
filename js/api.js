@@ -117,6 +117,34 @@ function markStaleQuotes(stockDetails, mfDetails, equityByName = {}, refreshDate
   }
 }
 
+function normalizeMfSchemeName(name) {
+  return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function resolveMfSchemeCode(schemeName) {
+  if (typeof MF_SCHEME_CODES !== 'undefined' && MF_SCHEME_CODES) {
+    if (Object.prototype.hasOwnProperty.call(MF_SCHEME_CODES, schemeName)) {
+      return MF_SCHEME_CODES[schemeName];
+    }
+    const target = normalizeMfSchemeName(schemeName);
+    for (const [k, v] of Object.entries(MF_SCHEME_CODES)) {
+      if (normalizeMfSchemeName(k) === target) return v;
+    }
+  }
+  if (typeof dynamicMfSchemeCodes !== 'undefined' && dynamicMfSchemeCodes?.[schemeName] !== undefined) {
+    return dynamicMfSchemeCodes[schemeName];
+  }
+  if (typeof window !== 'undefined' && window.dynamicMfSchemeCodes?.[schemeName] !== undefined) {
+    return window.dynamicMfSchemeCodes[schemeName];
+  }
+  try {
+    const p = (typeof LS_PREFIX !== 'undefined') ? LS_PREFIX : 'ag_portfolio_';
+    const saved = JSON.parse(localStorage.getItem(p + 'dynamic_mf_schemes') || '{}');
+    if (saved[schemeName] !== undefined) return saved[schemeName];
+  } catch (_) {}
+  return undefined;
+}
+
 // ── Live Price Refresh ──────────────────────────────────────────────────────
 let isRefreshing = false;
 
@@ -242,7 +270,7 @@ function buildDirectUrl(endpointType, param) {
       // ticker. Stripping it maps to dead symbols frozen since Jul 2024.
       return `${yahooBase}${encodeURIComponent(resolveYahooSymbol(param))}.NS`;
     case 'live-mf-nav':
-      return { url: `https://api.mfapi.in/mf/${param}`, directCors: true };
+      return { url: `https://api.mfapi.in/mf/${param}/latest`, directCors: true };
     case 'search-mf-scheme':
       return { url: `https://api.mfapi.in/mf/search?q=${encodeURIComponent(param)}`, directCors: true };
     default:
@@ -310,12 +338,20 @@ async function fetchWithFallback(url, options = {}, retryCount = 0) {
   const directUrl = typeof directInfo === 'string' ? directInfo : directInfo.url;
   const useDirect = typeof directInfo !== 'string' && directInfo.directCors;
 
-  // mfapi.in supports CORS natively — call it directly, no proxy
+  // mfapi.in supports CORS natively — call it directly, no proxy.
+  // Retry direct with backoff before falling back to third-party CORS proxies
+  // so transient rate-limits/timeouts don't needlessly hit unsupported proxies.
   if (useDirect) {
     try {
       const resp = await fetch(directUrl, { ...options, signal: AbortSignal.timeout(10000) });
       if (resp.ok) return resp;
     } catch (_) { /* fall through */ }
+
+    if (retryCount < MAX_RETRIES) {
+      const delay = BACKOFF_BASE_MS * Math.pow(2, retryCount);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return fetchWithFallback(url, options, retryCount + 1);
+    }
   }
 
   // For Yahoo Finance, we must go through a CORS proxy (no CORS headers on
@@ -646,25 +682,35 @@ async function refreshPrices(stocksOnly = false) {
       updateProgress(ticker);
     }
 
+    function applyMfSnapshotFallback(fund, failMsg) {
+      const snap = loadPriceSnapshot(fund.scheme);
+      if (snap) {
+        fund.price = snap.nav;
+        fund.cur_val = fund.qty * snap.nav;
+        fund.pnl = fund.cur_val - fund.invested;
+        fund.gain_pct = fund.invested > 0 ? (fund.pnl / fund.invested) * 100 : 0;
+        fund.lastRefreshDate = String(snap.refreshDate || refreshDateStr).replace(/ \(stale\)$/, '') + ' (stale)';
+        fund.navDate = snap.navDate || fund.navDate || null;
+        fund.previousNav = snap.prevNav || fund.previousNav || null;
+        fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
+        mfDetails.push({
+          scheme: fund.scheme, status: 'stale', nav: snap.nav,
+          prevNav: fund.previousNav, navDate: fund.navDate, error: failMsg || 'Using cached snapshot'
+        });
+      } else {
+        mfDetails.push({
+          scheme: fund.scheme, status: 'fail', nav: null, prevNav: null,
+          navDate: fund.navDate || null, error: failMsg
+        });
+      }
+    }
+
     // 2. Refresh one MF NAV (mfapi.in — a different backend from the stock
     // proxy, so MF refresh can run concurrently with the stock batches).
     async function refreshOneMf(fund) {
-      let schemeCode = (typeof MF_SCHEME_CODES !== 'undefined' ? MF_SCHEME_CODES[fund.scheme] : undefined);
+      let schemeCode = resolveMfSchemeCode(fund.scheme);
 
-      if (schemeCode === null) { mfFail++; mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: 'Explicitly excluded' }); updateProgress(fund.scheme); return; }
-      if (!schemeCode && typeof dynamicMfSchemeCodes !== 'undefined') {
-        schemeCode = dynamicMfSchemeCodes[fund.scheme];
-      }
-      if (!schemeCode && typeof window !== 'undefined' && window.dynamicMfSchemeCodes) {
-        schemeCode = window.dynamicMfSchemeCodes[fund.scheme];
-      }
-      if (!schemeCode) {
-        try {
-          const p = (typeof LS_PREFIX !== 'undefined') ? LS_PREFIX : 'ag_portfolio_';
-          const saved = JSON.parse(localStorage.getItem(p + 'dynamic_mf_schemes') || '{}');
-          schemeCode = saved[fund.scheme];
-        } catch (_) {}
-      }
+      if (schemeCode === null) { mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: 'Explicitly excluded' }); updateProgress(fund.scheme); return; }
 
       // Dynamic lookup if still not found
       if (!schemeCode) {
@@ -711,7 +757,7 @@ async function refreshPrices(stocksOnly = false) {
         } catch (_) { /* ignore */ }
       }
 
-      if (!schemeCode) { mfFail++; mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: 'Scheme code not found' }); updateProgress(fund.scheme); return; }
+      if (!schemeCode) { mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: 'Scheme code not found' }); updateProgress(fund.scheme); return; }
 
       if (fund.basePrice === undefined) fund.basePrice = fund.price;
 
@@ -757,54 +803,33 @@ async function refreshPrices(stocksOnly = false) {
           fund.navDate = data.navDate || null; // the date this NAV is for (not refresh time)
           fund.previousNav = data.prevNav || null;
           fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
-          mfSuccess++;
           mfDetails.push({ scheme: fund.scheme, status: 'success', nav: data.nav, prevNav: data.prevNav, navDate: data.navDate || null, error: null });
           // Persist snapshot for fallback on future failures AND as the source of
           // "previous NAV" on the next refresh (navDate is what makes that compare
           // possible — see above).
           savePriceSnapshot(fund.scheme, { nav: data.nav, prevNav: data.prevNav, navDate: data.navDate, refreshDate: refreshDateStr });
         } else {
-          // Primary source failed — use snapshot fallback
-          const snap = loadPriceSnapshot(fund.scheme);
-          if (snap) {
-            fund.price = snap.nav;
-            fund.cur_val = fund.qty * snap.nav;
-            fund.pnl = fund.cur_val - fund.invested;
-            fund.gain_pct = fund.invested > 0 ? (fund.pnl / fund.invested) * 100 : 0;
-            fund.lastRefreshDate = snap.refreshDate + ' (stale)';
-            fund.previousNav = snap.prevNav || null;
-            fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
-            mfSuccess++;
-            mfDetails.push({ scheme: fund.scheme, status: 'stale', nav: snap.nav, prevNav: snap.prevNav, error: null });
-          } else {
-            mfFail++;
-            mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: 'Invalid NAV response' });
-          }
+          applyMfSnapshotFallback(fund, 'Invalid NAV response');
         }
       } catch (e) {
-        // Exception — use snapshot fallback
-        const snap = loadPriceSnapshot(fund.scheme);
-        if (snap) {
-          fund.price = snap.nav;
-          fund.cur_val = fund.qty * snap.nav;
-          fund.pnl = fund.cur_val - fund.invested;
-          fund.gain_pct = fund.invested > 0 ? (fund.pnl / fund.invested) * 100 : 0;
-          fund.lastRefreshDate = snap.refreshDate + ' (stale)';
-          fund.previousNav = snap.prevNav || null;
-          fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
-          mfSuccess++;
-          mfDetails.push({ scheme: fund.scheme, status: 'stale', nav: snap.nav, prevNav: snap.prevNav, error: null });
-        } else {
-          mfFail++;
-          mfDetails.push({ scheme: fund.scheme, status: 'fail', nav: null, prevNav: null, error: e.message || String(e) });
-        }
+        applyMfSnapshotFallback(fund, e.message || String(e));
       }
       updateProgress(fund.scheme);
     }
 
-    // Kick off MF refresh concurrently with stocks (different backend, no
-    // rate-limit contention). Skipped on stocks-only auto-refresh cycles.
-    const mfRefreshDone = stocksOnly ? Promise.resolve() : Promise.allSettled(latestMf.map(refreshOneMf));
+    // Batch MF refreshes to avoid bursting 20+ simultaneous connections to mfapi.in
+    // alongside buildMfPerfSeries / stock refreshes (different backend, runs concurrently with stocks).
+    const MF_BATCH_SIZE = 6;
+    const MF_BATCH_DELAY_MS = 100;
+    const mfRefreshDone = stocksOnly ? Promise.resolve() : (async () => {
+      for (let i = 0; i < latestMf.length; i += MF_BATCH_SIZE) {
+        const batch = latestMf.slice(i, i + MF_BATCH_SIZE);
+        await Promise.allSettled(batch.map(refreshOneMf));
+        if (i + MF_BATCH_SIZE < latestMf.length) {
+          await new Promise(r => setTimeout(r, MF_BATCH_DELAY_MS));
+        }
+      }
+    })();
 
     // Run stocks in batches. Spark-served stocks make no network call, so the
     // rate-limit delay is only paid between batches that actually hit the API.

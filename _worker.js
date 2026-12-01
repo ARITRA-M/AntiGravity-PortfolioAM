@@ -12,6 +12,8 @@ const ALLOWED_HOSTS = new Set([
   'www.nseindia.com',
   // Groww's public price API — for Sovereign Gold Bond tranche quotes.
   'groww.in',
+  // mfapi.in — mutual fund NAVs and scheme search (fallback when browser direct fetch fails)
+  'api.mfapi.in',
   // Screener.in & Google Finance — for valuation fundamentals, P/E ratios, EPS, and 5Y median
   'www.screener.in',
   'screener.in',
