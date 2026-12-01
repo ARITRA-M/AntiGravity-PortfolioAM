@@ -14,16 +14,10 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { pullFromCloud, commitAndPush } = require('./git-sync');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = process.env.PORT || 8080;
-
-// Data blobs the commit endpoint is allowed to write (mirrors server.js).
-const ALLOWED_SAVE_KEYS = new Set([
-  'portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
-  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base',
-]);
 
 // Handle the one-click Commit: write data files, bump versions, git add/commit/push.
 // Lives here too (not just server.js) so the static dev flow can persist + sync.
@@ -33,81 +27,7 @@ function handleCommitData(req, res) {
   req.on('end', () => {
     try {
       const payload = JSON.parse(body || '{}');
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const results = [];
-
-      // 1. Write JSON data files
-      const dataDir = path.join(ROOT, 'data');
-      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-      let saved = 0;
-      for (const [key, value] of Object.entries(payload)) {
-        if (ALLOWED_SAVE_KEYS.has(key)) {
-          fs.writeFileSync(path.join(dataDir, key + '.json'), JSON.stringify(value, null, 2), 'utf-8');
-          saved++;
-        }
-      }
-      results.push(`Saved ${saved} data files`);
-
-      // 2. Bump APP_VERSION in app.js
-      const appJsPath = path.join(ROOT, 'app.js');
-      const appContent = fs.readFileSync(appJsPath, 'utf-8');
-      const appUpdated = appContent.replace(/const APP_VERSION\s*=\s*'[\d-]+'/, `const APP_VERSION = '${todayStr}'`);
-      if (appUpdated !== appContent) { fs.writeFileSync(appJsPath, appUpdated, 'utf-8'); results.push(`APP_VERSION → ${todayStr}`); }
-
-      // 3. Bump CACHE_NAME in sw.js
-      const swJsPath = path.join(ROOT, 'sw.js');
-      const swContent = fs.readFileSync(swJsPath, 'utf-8');
-      const verMatch = swContent.match(/portfolio-analytics-v(\d+)/);
-      if (verMatch) {
-        const newVer = parseInt(verMatch[1]) + 1;
-        fs.writeFileSync(swJsPath, swContent.replace(`portfolio-analytics-v${verMatch[1]}`, `portfolio-analytics-v${newVer}`), 'utf-8');
-        results.push(`CACHE_NAME → v${newVer}`);
-      }
-
-      // 4. Git add / commit / push (current branch, whatever it is)
-      const execOpts = { cwd: ROOT, encoding: 'utf-8', timeout: 45000, maxBuffer: 10 * 1024 * 1024 };
-
-      // 4a. git add -A
-      execSync('git add -A', execOpts);
-      results.push('git add -A');
-
-      // 4b. git commit (only if there are staged changes)
-      const stagedFiles = execSync('git diff --cached --name-only', execOpts).trim();
-      if (stagedFiles) {
-        execSync(`git commit -m "Update portfolio data ${todayStr}"`, execOpts);
-        results.push(`git commit: "Update portfolio data ${todayStr}"`);
-      } else {
-        results.push('git commit: working tree already clean (no new staged changes)');
-      }
-
-      // 4c. Current branch
-      const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
-
-      // 4d. Rebase on remote before push in case Cloudflare Worker or remote has new commits
-      try {
-        execSync(`git pull --rebase origin ${branch}`, execOpts);
-        results.push(`git pull --rebase: synced with origin/${branch}`);
-      } catch (pullErr) {
-        console.warn('git pull --rebase note:', (pullErr.stderr || pullErr.message || '').toString().trim());
-        try { execSync('git rebase --abort', execOpts); } catch (_) {}
-      }
-
-      // 4e. git push current branch
-      const pushOut = execSync(`git push origin ${branch}`, execOpts).toString().trim();
-      results.push(`git push (${branch}): ${pushOut.split('\n').pop() || 'ok'}`);
-
-      // 4f. GitHub Pages deploys from `main`. If committing on another branch,
-      // fast-forward `main` to this commit so the live site actually updates.
-      if (branch !== 'main') {
-        try {
-          execSync(`git push origin ${branch}:main`, execOpts);
-          results.push(`git push (${branch} → main): Pages deploy`);
-        } catch (e) {
-          results.push(`⚠️ could not fast-forward main: ${((e && (e.stderr || e.message)) || '').split('\n').pop()}`);
-          throw e;
-        }
-      }
-
+      const results = commitAndPush(ROOT, payload);
       console.log(`✅ ${results.join(' | ')}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, message: '✅ Committed & pushed! GitHub Pages will update shortly.', details: results }));
@@ -123,21 +43,10 @@ function handleCommitData(req, res) {
 // Handle pulling latest changes from GitHub (for local syncing).
 function handleGitPull(req, res) {
   try {
-    const execOpts = { cwd: ROOT, encoding: 'utf-8', timeout: 30000 };
-    const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
-
-    execSync('git fetch origin', execOpts);
-    let output;
-    try {
-      output = execSync(`git pull origin ${branch}`, execOpts).trim();
-    } catch (pullErr) {
-      execSync('git checkout -- data/', execOpts);
-      output = execSync(`git pull origin ${branch}`, execOpts).trim();
-    }
-
-    console.log(`✅ git pull successful: ${output.split('\n').pop() || 'ok'}`);
+    const result = pullFromCloud(ROOT);
+    console.log(`✅ git pull successful: ${result.details}`);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: true, message: 'Successfully pulled latest changes', details: output }));
+    res.end(JSON.stringify(result));
   } catch (e) {
     const errMsg = (e && (e.stderr || e.message)) || 'Unknown error';
     console.error('Git pull failed:', errMsg);

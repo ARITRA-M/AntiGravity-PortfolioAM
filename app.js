@@ -314,7 +314,7 @@ async function buildStockPerfSeries() {
     !s.instrument.startsWith('SGB') && s.qty > 0);
   if (!holdings.length) return null;
 
-  const tickerOf = (instr) => instr.replace(/-RR$/, '') + '.NS';
+  const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr).replace(/-RR$/, '') + '.NS';
   const symbols = holdings.map(h => tickerOf(h.instrument));
   const closesBySym = await fetchSparkCloses(symbols);
 
@@ -506,7 +506,7 @@ const SECTOR_MAP = {
   BAJFINANCE: 'Banking & Financial Services', BANKBARODA: 'Banking & Financial Services',
   BANKIETF: 'Banking & Financial Services (ETF)', FEDERALBNK: 'Banking & Financial Services',
   HDFCBANK: 'Banking & Financial Services', HDFCLIFE: 'Insurance', ICICIBANK: 'Banking & Financial Services',
-  ICICIGI: 'Insurance', ICICIPRULI: 'Insurance', KARURVYSYA: 'Banking & Financial Services',
+  ICICIGI: 'Insurance', ICICIPRULI: 'Insurance', ICICILIFE: 'Insurance', KARURVYSYA: 'Banking & Financial Services',
   KOTAKBANK: 'Banking & Financial Services', MFSL: 'Banking & Financial Services',
   SBILIFE: 'Insurance', SBIN: 'Banking & Financial Services', BRIGADE: 'Real Estate & Construction',
   DLF: 'Real Estate & Construction', 'EMBASSY-RR': 'Real Estate (REIT)', GODREJPROP: 'Real Estate & Construction',
@@ -566,7 +566,7 @@ const MARKET_CAP_MAP = {
   HEROMOTOCO: 'Large Cap', 'M&M': 'Large Cap', MOTHERSON: 'Large Cap', TVSMOTOR: 'Large Cap',
   AXISBANK: 'Large Cap', BAJFINANCE: 'Large Cap', BANKBARODA: 'Large Cap',
   HDFCBANK: 'Large Cap', HDFCLIFE: 'Large Cap', ICICIBANK: 'Large Cap',
-  ICICIGI: 'Large Cap', ICICIPRULI: 'Large Cap', KOTAKBANK: 'Large Cap',
+  ICICIGI: 'Large Cap', ICICIPRULI: 'Large Cap', ICICILIFE: 'Large Cap', KOTAKBANK: 'Large Cap',
   SBILIFE: 'Large Cap', SBIN: 'Large Cap', DLF: 'Large Cap', GODREJPROP: 'Large Cap',
   BRITANNIA: 'Large Cap', COLPAL: 'Large Cap', ITC: 'Large Cap', MARICO: 'Large Cap',
   NESTLEIND: 'Large Cap', TATACONSUM: 'Large Cap', VBL: 'Large Cap',
@@ -652,6 +652,8 @@ const HISTORY_STITCH_ALIASES = {
     'Hero MotoCorp Ltd.': 'HEROMOTOCO',
     'Hindalco Industries Ltd.': 'HINDALCO',
     'ICICI Bank Ltd.': 'ICICIBANK',
+    'ICICIPRULI': 'ICICILIFE',
+    'ICICI Prudential Life Insurance Company Ltd.': 'ICICILIFE',
     'ITC Ltd.': 'ITC',
     'KPIT Technologies Ltd.': 'KPITTECH',
     'Larsen & Toubro Ltd.': 'LT',                  // L&T — NOT 'Larsen & Toubro Infotech'/LTI/LTIM (separate IT entity)
@@ -2211,7 +2213,7 @@ async function _ensureMarketOverviewLongRange() {
           { symbol: 'SBILIFE.NS', weight: 0.25 },
           { symbol: 'HDFCLIFE.NS', weight: 0.15 },
           { symbol: 'ICICIGI.NS', weight: 0.10 },
-          { symbol: 'ICICIPRULI.NS', weight: 0.10 },
+          { symbol: 'ICICILIFE.NS', weight: 0.10 },
         ];
         const compBySym = await fetchSparkCloses(INSURANCE_CONSTITUENTS.map(c => c.symbol), '5y', '1wk');
         const compPctFrom = (targetMs) => {
@@ -2598,7 +2600,7 @@ async function _getMarketIndexSeries(symbol) {
         { symbol: 'SBILIFE.NS', weight: 0.25 },
         { symbol: 'HDFCLIFE.NS', weight: 0.15 },
         { symbol: 'ICICIGI.NS', weight: 0.10 },
-        { symbol: 'ICICIPRULI.NS', weight: 0.10 },
+        { symbol: 'ICICILIFE.NS', weight: 0.10 },
       ];
       const compSpark = await fetchSparkCloses(INSURANCE_CONSTITUENTS.map(c => c.symbol), '5y', '1wk');
       const primary = compSpark.get('SBILIFE.NS');
@@ -3145,7 +3147,7 @@ async function _fetchCalendarMtdData(month) {
   // Stocks: one batched Yahoo request for everything with a live price source.
   const stockPriceByInstrument = new Map();
   try {
-    const tickerOf = (instr) => instr.replace(/-RR$/, '') + '.NS';
+    const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr).replace(/-RR$/, '') + '.NS';
     const stockHoldings = (latestEquity || []).filter(s =>
       typeof hasLivePriceSource === 'function' && hasLivePriceSource(s.instrument) && s.qty > 0);
     const closesBySym = await fetchSparkCloses(stockHoldings.map(h => tickerOf(h.instrument)));
@@ -5416,16 +5418,21 @@ function _renderInlineTransactions(history, tbody, pricePrecision, instrument) {
 
 function renderStocksTable(data) {
   const body = document.getElementById('stocks-table-body');
+  const latestEquityAsOf = (latestEquity || []).reduce((m, x) => Math.max(m, x.priceAsOf || 0), 0);
   body.innerHTML = data.map(s => {
     const divYield = dividendYieldPct(s);
     const noLive = typeof hasLivePriceSource === 'function' && !hasLivePriceSource(s.instrument);
+    const staleQuote = !noLive && (
+      (s.priceAsOf && latestEquityAsOf && (latestEquityAsOf - s.priceAsOf) > 5 * 24 * 60 * 60 * 1000) ||
+      String(s.lastRefreshDate || '').includes('(stale)')
+    );
     const xirr = holdingXIRR(s, 'stock');
     const hasHistory = !!(getStockHistoryKey(s.instrument) || historicalHoldings.stocks?.[s.instrument]);
     return `
     <tr class="holdings-row${noLive ? ' stale-row' : ''}"${hasHistory ? ` onclick="toggleStockRowHistory(this,'${escapeAttr(s.instrument)}')" title="Click to view history"` : ''} style="${noLive ? 'opacity:0.65;' : ''}${hasHistory ? 'cursor:pointer;' : ''}">
       <td class="instrument-cell">
         ${hasHistory ? '<span class="row-expand-icon">▶</span>' : ''}${escapeHtml(s.instrument)}
-        ${noLive ? '<span title="No live price source — price shown is from upload" style="font-size:0.7rem;color:var(--text-muted);margin-left:4px;">(stale)</span>' : ''}
+        ${noLive ? '<span title="No live price source — price shown is from upload" style="font-size:0.7rem;color:var(--text-muted);margin-left:4px;">(stale)</span>' : (staleQuote ? '<span title="Quote is stale (>5 days behind market)" style="font-size:0.7rem;color:var(--accent-amber,#f59e0b);margin-left:4px;">(stale)</span>' : '')}
       </td>
       <td><span class="sector-tag">${escapeHtml(s.sector)}</span></td>
       <td style="text-align: right;">${s.qty.toLocaleString()}</td>
@@ -6764,11 +6771,19 @@ function initUpdateLogTab() {
   let html = '';
 
   // ── Summary Cards ──
+  const stockStale = report.stockStale ?? (report.stockDetails || []).filter(d => d.status === 'stale').length;
+  const mfStale = report.mfStale ?? (report.mfDetails || []).filter(d => d.status === 'stale').length;
   html += '<div class="update-log-summary">';
   html += `<div class="update-log-card total"><span class="log-label">Refreshed At</span><span class="log-value">${escapeHtml(report.refreshedAt)}</span></div>`;
   html += `<div class="update-log-card success"><span class="log-label">Stocks OK</span><span class="log-value">${report.stockSuccess}/${report.totalStocks}</span></div>`;
+  if (stockStale > 0) {
+    html += `<div class="update-log-card warn"><span class="log-label">Stocks Stale</span><span class="log-value">${stockStale}</span></div>`;
+  }
   html += `<div class="update-log-card error"><span class="log-label">Stocks Failed</span><span class="log-value">${report.stockFail}</span></div>`;
   html += `<div class="update-log-card success"><span class="log-label">MFs OK</span><span class="log-value">${report.mfSuccess}/${report.mappedMfs}</span></div>`;
+  if (mfStale > 0) {
+    html += `<div class="update-log-card warn"><span class="log-label">MFs Stale</span><span class="log-value">${mfStale}</span></div>`;
+  }
   html += `<div class="update-log-card error"><span class="log-label">MFs Failed</span><span class="log-value">${report.mfFail}</span></div>`;
   html += `<div class="update-log-card warn"><span class="log-label">Skipped</span><span class="log-value">${report.skippedStocks} bonds</span></div>`;
   if (report.missingMfs > 0) {
@@ -9302,17 +9317,28 @@ async function forceResyncFromCloud() {
   }
 
   const isLocal = location.hostname.includes('localhost') || location.hostname.includes('127.0.0.1') || location.hostname === '0.0.0.0' || location.hostname.endsWith('.local');
+  const status = document.getElementById('upload-status');
   if (isLocal) {
-    const status = document.getElementById('upload-status');
     if (status) status.textContent = '📥 Pulling latest data from GitHub...';
     try {
       const res = await fetch('/api/git-pull', { method: 'POST', credentials: 'same-origin' });
-      if (!res.ok) console.warn('Git pull returned non-200 status');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Git pull failed (HTTP ${res.status})`);
+      }
     } catch (e) {
-      console.warn('Git pull failed, proceeding to clear cache anyway:', e);
+      console.error('Git pull failed:', e);
+      if (status) status.textContent = '❌ Cloud pull failed: ' + e.message;
+      if (btn) {
+        btn.classList.remove('loading');
+        const lbl = btn.querySelector('.resync-label');
+        if (lbl) lbl.textContent = 'Refresh from Cloud';
+      }
+      alert('Could not pull latest data from GitHub: ' + e.message);
+      return;
     }
   }
-  
+
   try {
     const P = LS_PREFIX;
     clearLedgerDirty();
@@ -9325,6 +9351,8 @@ async function forceResyncFromCloud() {
     localStorage.removeItem(P + 'latest_equity');
     localStorage.removeItem(P + 'latest_mf');
     localStorage.removeItem(P + 'historical_holdings');
+    localStorage.removeItem(P + 'refresh_report');
+    localStorage.removeItem(P + 'last_refresh_ms');
     localStorage.removeItem(P + 'version');
   } catch (e) {
     console.warn('forceResyncFromCloud: cleanup failed', e);
@@ -9629,7 +9657,7 @@ function classifyStockStyle(symbol) {
 
 function classifyStockCap(symbol) {
   const sym = (symbol || '').toString().toUpperCase();
-  if (/COALINDIA|ONGC|ITC|SBIN|TCS|INFY|HCLTECH|HDFCBANK|ICICIBANK|AXISBANK|KOTAKBANK|LT|BHARTIARTL|M&M|EICHER|TVSMOTOR|SUNPHARMA|CIPLA|DRREDDY|TITAN|BAJFINANCE|VBL|DMART|DLF|GODREJ|SIEMENS|HAL|BEL|PIDILIT|HDFCLIFE|ICICIGI|ICICIPRULI|SBILIFE|HEROMOTO|BAJAJ-AUTO|TATASTEEL|BRITANNIA|TATACONSUM|NESTLE|CASTROL|COLPAL|MARICO|APOLLO|EXIDE|BANKBARODA|FEDERALBNK|RELIANCE|HINDUNILVR|POWERGRID|NTPC|GAIL|BPCL|IOC|HPCL|VEDL|HINDZINC|PFC|RECLTD|MOTHERSON|PERSISTENT|COFORGE|MPHASIS|KPIT/i.test(sym)) {
+  if (/COALINDIA|ONGC|ITC|SBIN|TCS|INFY|HCLTECH|HDFCBANK|ICICIBANK|AXISBANK|KOTAKBANK|LT|BHARTIARTL|M&M|EICHER|TVSMOTOR|SUNPHARMA|CIPLA|DRREDDY|TITAN|BAJFINANCE|VBL|DMART|DLF|GODREJ|SIEMENS|HAL|BEL|PIDILIT|HDFCLIFE|ICICIGI|ICICIPRULI|ICICILIFE|SBILIFE|HEROMOTO|BAJAJ-AUTO|TATASTEEL|BRITANNIA|TATACONSUM|NESTLE|CASTROL|COLPAL|MARICO|APOLLO|EXIDE|BANKBARODA|FEDERALBNK|RELIANCE|HINDUNILVR|POWERGRID|NTPC|GAIL|BPCL|IOC|HPCL|VEDL|HINDZINC|PFC|RECLTD|MOTHERSON|PERSISTENT|COFORGE|MPHASIS|KPIT/i.test(sym)) {
     return 'Large Cap';
   }
   if (/OBEROI|BRIGADE|PRESTIGE|PHOENIX|UNOMINDA|CIEINDIA|SYNGENE|MANKIND|ERIS|LALPATH|AJANT|JBCHE|ZYDUS|MFSL|OFSS|BALKRIS|ENDURANCE|REC27TF|CDSL|BSE|POLYCAB|DIXON|KAYNES|ZOMATO|TRENT/i.test(sym)) {

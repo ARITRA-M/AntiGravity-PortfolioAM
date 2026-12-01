@@ -1,3 +1,14 @@
+// Renamed NSE tickers whose old symbol froze on Yahoo Finance while live
+// quotes trade under the replacement symbol.
+const YAHOO_TICKER_ALIASES = {
+  ICICIPRULI: 'ICICILIFE',
+};
+
+function resolveYahooSymbol(instrument) {
+  const clean = String(instrument || '').trim();
+  return YAHOO_TICKER_ALIASES[clean] || clean;
+}
+
 // ── Helper: Check if an instrument can be refreshed via a live price source ──
 function hasLivePriceSource(instrument) {
   if (/^\d/.test(instrument)) return false;         // Bonds (start with digits)
@@ -45,6 +56,65 @@ function savePriceSnapshot(instrument, data) {
 function loadPriceSnapshot(instrument) {
   const all = loadAllPriceSnapshots();
   return all[instrument] || null;
+}
+
+const STALE_QUOTE_GAP_MS = 5 * 24 * 60 * 60 * 1000;
+const STALE_QUOTE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const STALE_MF_GAP_MS = 10 * 24 * 60 * 60 * 1000;
+const STALE_MF_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+function parseMfNavDateMs(navDate) {
+  if (!navDate) return null;
+  const parts = String(navDate).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  const [d, m, y] = parts;
+  const ms = Date.UTC(y, m - 1, d);
+  return isNaN(ms) ? null : ms;
+}
+
+// Flag HTTP-200 quotes whose market timestamp froze well behind the rest of the
+// market (e.g. a renamed or halted ticker still serving its final session close).
+function markStaleQuotes(stockDetails, mfDetails, equityByName = {}, refreshDateStr = '', nowMs = Date.now()) {
+  const freshAsOfs = stockDetails
+    .filter(d => d.status === 'success' && typeof d.asOf === 'number' && d.asOf > 0)
+    .map(d => d.asOf);
+  const latestMarketAsOf = freshAsOfs.length ? Math.max(...freshAsOfs) : 0;
+
+  for (const d of stockDetails) {
+    if (d.status !== 'success' || !d.asOf) continue;
+    const isBehindMarket = latestMarketAsOf > 0 && (latestMarketAsOf - d.asOf) > STALE_QUOTE_GAP_MS;
+    const isTooOld = (nowMs - d.asOf) > STALE_QUOTE_AGE_MS;
+    if (isBehindMarket || isTooOld) {
+      d.status = 'stale';
+      const asOfStr = new Date(d.asOf).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      });
+      d.error = `Quote frozen since ${asOfStr} (symbol may be renamed or halted)`;
+      const stock = equityByName[d.instrument];
+      if (stock) {
+        stock.lastRefreshDate = String(stock.lastRefreshDate || refreshDateStr).replace(/ \(stale\)$/, '') + ' (stale)';
+      }
+    }
+  }
+
+  const mfDates = mfDetails
+    .filter(m => m.status === 'success' && m.navDate)
+    .map(m => parseMfNavDateMs(m.navDate))
+    .filter(ms => ms != null);
+  const latestMfMs = mfDates.length ? Math.max(...mfDates) : 0;
+
+  for (const m of mfDetails) {
+    if (m.status !== 'success' || !m.navDate) continue;
+    const navMs = parseMfNavDateMs(m.navDate);
+    if (navMs == null) continue;
+    const isBehindMf = latestMfMs > 0 && (latestMfMs - navMs) > STALE_MF_GAP_MS;
+    const isTooOld = (nowMs - navMs) > STALE_MF_AGE_MS;
+    if (isBehindMf || isTooOld) {
+      m.status = 'stale';
+      m.error = `NAV frozen since ${m.navDate}`;
+    }
+  }
 }
 
 // ── Live Price Refresh ──────────────────────────────────────────────────────
@@ -170,7 +240,7 @@ function buildDirectUrl(endpointType, param) {
       // NOTE: keep the full symbol incl. any "-RR" suffix — for NSE REITs
       // (EMBASSY-RR, MINDSPACE-RR, NXST-RR) the "-RR" is part of the real Yahoo
       // ticker. Stripping it maps to dead symbols frozen since Jul 2024.
-      return `${yahooBase}${encodeURIComponent(param)}.NS`;
+      return `${yahooBase}${encodeURIComponent(resolveYahooSymbol(param))}.NS`;
     case 'live-mf-nav':
       return { url: `https://api.mfapi.in/mf/${param}`, directCors: true };
     case 'search-mf-scheme':
@@ -334,14 +404,14 @@ async function fetchStockQuote(ticker, source) {
   // Check cache first to avoid duplicate fetches
   const cacheKey = `stock:${ticker}:${source}`;
   const cached = getCachedPrice(cacheKey);
-  if (cached) return { price: cached.price, prevClose: cached.prevClose };
+  if (cached) return { price: cached.price, prevClose: cached.prevClose, asOf: cached.asOf ?? null };
 
   const endpoint = source === 'yahoo' ? '/api/stock-quote-yahoo/' : '/api/stock-quote/';
   const resp = await fetchWithFallback(`${endpoint}${encodeURIComponent(ticker)}`);
 
-  let price, prevClose;
+  let price, prevClose, asOf = null;
 
-  // Local server returns { price, prevClose } directly
+  // Local server returns { price, prevClose, asOf? } directly
   if (!window.__staticMode) {
     const data = await resp.json().catch(err => {
       console.warn(`Failed to parse quote JSON for ${ticker}:`, err);
@@ -349,6 +419,7 @@ async function fetchStockQuote(ticker, source) {
     });
     price = data?.price ?? null;
     prevClose = data?.prevClose ?? null;
+    asOf = data?.asOf ?? null;
   } else {
     // GitHub Pages: response is raw Yahoo Finance JSON — parse it ourselves
     const data = await resp.json().catch(err => {
@@ -358,14 +429,15 @@ async function fetchStockQuote(ticker, source) {
     const parsed = data ? parseYahooChart(data) : null;
     price = parsed?.price ?? null;
     prevClose = parsed?.prevClose ?? null;
+    asOf = parsed?.asOf ?? null;
   }
 
   // Cache the result
   if (price != null) {
-    setCachedPrice(cacheKey, { price, prevClose });
+    setCachedPrice(cacheKey, { price, prevClose, asOf });
   }
 
-  return { price, prevClose };
+  return { price, prevClose, asOf };
 }
 
 // stocksOnly=true skips the MF NAV loop — used by the 1-min auto-refresh cycle.
@@ -422,7 +494,8 @@ async function refreshPrices(stocksOnly = false) {
           const resp = await fetchViaCorsProxy(url, {}, 8000);
           if (!resp.ok) return;
           const q = await resp.json();
-          if (q && q.ltp > 0) sgbQuotes.set(s.instrument, { price: q.ltp, prevClose: q.close > 0 ? q.close : null });
+          const asOf = q?.lastTradeTime ? q.lastTradeTime * 1000 : (q?.tsInMillis || Date.now());
+          if (q && q.ltp > 0) sgbQuotes.set(s.instrument, { price: q.ltp, prevClose: q.close > 0 ? q.close : null, asOf });
         } catch (_) { /* falls back to the gold proxy below */ }
       }));
       if (sgbQuotes.size < sgbInstruments.length) {
@@ -446,7 +519,7 @@ async function refreshPrices(stocksOnly = false) {
     // Build the Yahoo ticker for an instrument. Keep the full symbol incl. any
     // "-RR" suffix — for NSE REITs (EMBASSY-RR, MINDSPACE-RR, NXST-RR) the "-RR"
     // is part of the real Yahoo ticker; stripping it hits dead symbols.
-    const yahooTickerOf = (instr) => instr + '.NS';
+    const yahooTickerOf = (instr) => resolveYahooSymbol(instr) + '.NS';
 
     // Bulk-prefetch all live-priced equities (excludes bonds and SGBs, which
     // are handled separately). Keyed by Yahoo ticker.
@@ -461,6 +534,25 @@ async function refreshPrices(stocksOnly = false) {
     // Counts real network calls in the current batch so we can skip the
     // inter-batch delay when every stock was served from the bulk prefetch.
     let netCallsInBatch = 0;
+
+    function applyStockSnapshotFallback(stock, ticker, failMsg) {
+      const snap = loadPriceSnapshot(ticker);
+      if (snap) {
+        stock.ltp = snap.price;
+        stock.cur_val = stock.qty * snap.price;
+        stock.pnl = stock.cur_val - stock.invested;
+        stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
+        stock.lastRefreshDate = String(snap.refreshDate || refreshDateStr).replace(/ \(stale\)$/, '') + ' (stale)';
+        if (snap.asOf) stock.priceAsOf = snap.asOf;
+        stock.yesterdayClose = snap.prevClose || stock.yesterdayClose;
+        stockDetails.push({
+          instrument: ticker, status: 'stale', price: snap.price, prevClose: snap.prevClose,
+          asOf: snap.asOf ?? stock.priceAsOf ?? null, error: failMsg || 'Using cached snapshot'
+        });
+      } else {
+        stockDetails.push({ instrument: ticker, status: 'fail', price: null, prevClose: null, error: failMsg });
+      }
+    }
 
     async function refreshOneStock(stock) {
       const ticker = stock.instrument;
@@ -480,19 +572,18 @@ async function refreshPrices(stocksOnly = false) {
         const price = own?.price ?? goldPricePerGram ?? loadPriceSnapshot(ticker)?.price ?? null;
         if (price && price > 0) {
           const prev = own?.prevClose ?? goldPrevPerGram ?? loadPriceSnapshot(ticker)?.prevClose ?? null;
+          const asOf = own?.asOf ?? Date.now();
           stock.ltp = price;
           stock.yesterdayClose = prev;
           stock.cur_val = stock.qty * price;
           stock.pnl = stock.cur_val - stock.invested;
           stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
           stock.lastRefreshDate = refreshDateStr;
-          stock.priceAsOf = Date.now();
+          stock.priceAsOf = asOf;
           stock.thisMonthGain = (stock.ltp - stock.basePrice) * stock.qty;
-          stockSuccess++;
-          stockDetails.push({ instrument: ticker, status: 'success', price, prevClose: prev, error: null });
-          savePriceSnapshot(ticker, { price, prevClose: prev, refreshDate: refreshDateStr });
+          stockDetails.push({ instrument: ticker, status: 'success', price, prevClose: prev, asOf, error: null });
+          savePriceSnapshot(ticker, { price, prevClose: prev, asOf, refreshDate: refreshDateStr });
         } else {
-          stockFail++;
           stockDetails.push({ instrument: ticker, status: 'fail', price: null, prevClose: null, error: 'SGB/gold price unavailable' });
         }
         updateProgress(ticker);
@@ -527,76 +618,30 @@ async function refreshPrices(stocksOnly = false) {
           stock.priceAsOf = asOf; // market timestamp the price belongs to (not refresh time)
           stock.thisMonthGain = (stock.ltp - stock.basePrice) * stock.qty;
           if (prevClose && prevClose > 0) stock.yesterdayClose = prevClose;
-          stockSuccess++;
           stockDetails.push({ instrument: ticker, status: 'success', price, prevClose, asOf, error: null });
           // Persist snapshot for fallback on future failures
-          savePriceSnapshot(ticker, { price, prevClose, refreshDate: refreshDateStr });
-        } else {
-          // Single-call failed → try Yahoo as explicit fallback (Google stocks only)
-          if (source === 'google') {
-            const { price: fp, prevClose: fpc } = await fetchStockQuote(ticker, 'yahoo');
-            if (fp && fp > 0) {
-              stock.ltp = fp;
-              stock.cur_val = stock.qty * fp;
-              stock.pnl = stock.cur_val - stock.invested;
-              stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
-              stock.lastRefreshDate = refreshDateStr;
-              stock.thisMonthGain = (stock.ltp - stock.basePrice) * stock.qty;
-              if (fpc && fpc > 0) stock.yesterdayClose = fpc;
-              stockSuccess++;
-              stockDetails.push({ instrument: ticker, status: 'success', price: fp, prevClose: fpc, error: null });
-              savePriceSnapshot(ticker, { price: fp, prevClose: fpc, refreshDate: refreshDateStr });
-            } else {
-              // Both sources failed — use snapshot fallback
-              const snap = loadPriceSnapshot(ticker);
-              if (snap) {
-                stock.ltp = snap.price;
-                stock.cur_val = stock.qty * snap.price;
-                stock.pnl = stock.cur_val - stock.invested;
-                stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
-                stock.lastRefreshDate = snap.refreshDate + ' (stale)';
-                stock.yesterdayClose = snap.prevClose || stock.yesterdayClose;
-                stockSuccess++;
-                stockDetails.push({ instrument: ticker, status: 'stale', price: snap.price, prevClose: snap.prevClose, error: null });
-              } else {
-                stockFail++;
-                stockDetails.push({ instrument: ticker, status: 'fail', price: null, prevClose: null, error: 'No valid price from fallback' });
-              }
-            }
+          savePriceSnapshot(ticker, { price, prevClose, asOf, refreshDate: refreshDateStr });
+        } else if (source === 'google') {
+          const { price: fp, prevClose: fpc, asOf: fasOf = null } = await fetchStockQuote(ticker, 'yahoo');
+          if (fp && fp > 0) {
+            stock.ltp = fp;
+            stock.cur_val = stock.qty * fp;
+            stock.pnl = stock.cur_val - stock.invested;
+            stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
+            stock.lastRefreshDate = refreshDateStr;
+            if (fasOf) stock.priceAsOf = fasOf;
+            stock.thisMonthGain = (stock.ltp - stock.basePrice) * stock.qty;
+            if (fpc && fpc > 0) stock.yesterdayClose = fpc;
+            stockDetails.push({ instrument: ticker, status: 'success', price: fp, prevClose: fpc, asOf: fasOf, error: null });
+            savePriceSnapshot(ticker, { price: fp, prevClose: fpc, asOf: fasOf, refreshDate: refreshDateStr });
           } else {
-            // Primary source failed (Yahoo stock) — use snapshot fallback
-            const snap = loadPriceSnapshot(ticker);
-            if (snap) {
-              stock.ltp = snap.price;
-              stock.cur_val = stock.qty * snap.price;
-              stock.pnl = stock.cur_val - stock.invested;
-              stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
-              stock.lastRefreshDate = snap.refreshDate + ' (stale)';
-              stock.yesterdayClose = snap.prevClose || stock.yesterdayClose;
-              stockSuccess++;
-              stockDetails.push({ instrument: ticker, status: 'stale', price: snap.price, prevClose: snap.prevClose, error: null });
-            } else {
-              stockFail++;
-              stockDetails.push({ instrument: ticker, status: 'fail', price: null, prevClose: null, error: 'No valid price from primary source' });
-            }
+            applyStockSnapshotFallback(stock, ticker, 'No valid price from fallback');
           }
+        } else {
+          applyStockSnapshotFallback(stock, ticker, 'No valid price from primary source');
         }
       } catch (e) {
-        // Exception — use snapshot fallback
-        const snap = loadPriceSnapshot(ticker);
-        if (snap) {
-          stock.ltp = snap.price;
-          stock.cur_val = stock.qty * snap.price;
-          stock.pnl = stock.cur_val - stock.invested;
-          stock.gain_pct = stock.invested > 0 ? (stock.pnl / stock.invested) * 100 : 0;
-          stock.lastRefreshDate = snap.refreshDate + ' (stale)';
-          stock.yesterdayClose = snap.prevClose || stock.yesterdayClose;
-          stockSuccess++;
-          stockDetails.push({ instrument: ticker, status: 'stale', price: snap.price, prevClose: snap.prevClose, error: null });
-        } else {
-          stockFail++;
-          stockDetails.push({ instrument: ticker, status: 'fail', price: null, prevClose: null, error: e.message || String(e) });
-        }
+        applyStockSnapshotFallback(stock, ticker, e.message || String(e));
       }
       updateProgress(ticker);
     }
@@ -775,7 +820,18 @@ async function refreshPrices(stocksOnly = false) {
     // Make sure the concurrent MF refresh has finished before reporting.
     await mfRefreshDone;
 
-    // 3. Compute report totals
+    // 3. Audit stale quotes (e.g. frozen/renamed tickers still returning HTTP 200)
+    // and compute report totals directly from detail rows.
+    const equityByName = Object.fromEntries(latestEquity.map(s => [s.instrument, s]));
+    markStaleQuotes(stockDetails, mfDetails, equityByName, refreshDateStr);
+
+    stockSuccess = stockDetails.filter(d => d.status === 'success').length;
+    const stockStale = stockDetails.filter(d => d.status === 'stale').length;
+    stockFail = stockDetails.filter(d => d.status === 'fail').length;
+    mfSuccess = mfDetails.filter(d => d.status === 'success').length;
+    const mfStale = mfDetails.filter(d => d.status === 'stale').length;
+    mfFail = mfDetails.filter(d => d.status === 'fail').length;
+
     const stableDebtCount = latestEquity.filter(s => isStableDebt(s.instrument)).length;
     const totalStocks = latestEquity.length - stableDebtCount;
     const totalMfs = latestMf.length;
@@ -787,7 +843,6 @@ async function refreshPrices(stocksOnly = false) {
     // For a FAILED instrument this is its previous successful time (failures
     // never overwrite lastRefreshDate), so the Update Log shows that the price
     // is held over from an earlier cycle rather than lost.
-    const equityByName = Object.fromEntries(latestEquity.map(s => [s.instrument, s]));
     stockDetails.forEach(d => { d.lastRefresh = equityByName[d.instrument]?.lastRefreshDate || null; });
     const mfByName = Object.fromEntries(latestMf.map(f => [f.scheme, f]));
     mfDetails.forEach(d => { d.lastRefresh = mfByName[d.scheme]?.lastRefreshDate || null; });
@@ -796,7 +851,8 @@ async function refreshPrices(stocksOnly = false) {
     // Use window.lastRefreshReport explicitly so it's accessible from app.js regardless
     // of script load order or Service Worker caching behavior.
     window.lastRefreshReport = {
-      refreshedAt: refreshDateStr, stockSuccess, stockFail, mfSuccess, mfFail,
+      refreshedAt: refreshDateStr, stockSuccess, stockStale, stockFail,
+      mfSuccess, mfStale, mfFail,
       totalStocks, totalMfs, mappedMfs, skippedStocks, missingMfs,
       stockDetails, mfDetails
     };
@@ -831,17 +887,20 @@ async function refreshPrices(stocksOnly = false) {
       : `Stocks: ${stockSuccess}/${totalStocks} | MFs: ${mfSuccess}/${mappedMfs} updated`;
     if (skippedStocks > 0) statusMsg += ` (${skippedStocks} bonds/SGBs skipped)`;
     if (!stocksOnly && missingMfs > 0) statusMsg += ` | ${missingMfs} MFs not found on mfapi.in`;
+    if (stockStale > 0 || mfStale > 0) statusMsg += ` | ${stockStale + mfStale} stale (see Update Log)`;
 
     if (stockFail > 0 || mfFail > 0) {
       statusMsg += ` | ${stockFail + mfFail} failed (rate limited or API down)`;
       status.className = 'refresh-status visible error';
+    } else if (stockStale > 0 || mfStale > 0) {
+      status.className = 'refresh-status visible warn';
     } else {
       status.className = 'refresh-status visible success';
     }
     status.textContent = statusMsg;
     updateDataFreshness(stocksOnly
-      ? `Live refresh: ${refreshDateStr}. Stocks ${stockSuccess}/${totalStocks} (stocks only).`
-      : `Live refresh: ${refreshDateStr}. Stocks ${stockSuccess}/${totalStocks}, MFs ${mfSuccess}/${mappedMfs}, skipped ${skippedStocks + missingMfs}.`);
+      ? `Live refresh: ${refreshDateStr}. Stocks ${stockSuccess}/${totalStocks}${stockStale ? ` (${stockStale} stale)` : ''} (stocks only).`
+      : `Live refresh: ${refreshDateStr}. Stocks ${stockSuccess}/${totalStocks}${stockStale ? ` (${stockStale} stale)` : ''}, MFs ${mfSuccess}/${mappedMfs}${mfStale ? ` (${mfStale} stale)` : ''}, skipped ${skippedStocks + missingMfs}.`);
   } catch (error) {
     console.error('Price refresh failed:', error);
     status.className = 'refresh-status visible error';

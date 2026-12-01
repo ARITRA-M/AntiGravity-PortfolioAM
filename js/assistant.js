@@ -25,11 +25,15 @@ const PortfolioAssistant = (() => {
     'ICICI GENERAL INSURANCE': { symbols: ['ICICIGI'], name: 'ICICI Lombard General Insurance' },
     'ICICI LOMBARD': { symbols: ['ICICIGI'], name: 'ICICI Lombard General Insurance' },
     'ICICI GI': { symbols: ['ICICIGI'], name: 'ICICI Lombard General Insurance' },
-    'ICICI PRUDENTIAL': { symbols: ['ICICIPRULI'], name: 'ICICI Prudential Life Insurance' },
-    'ICICI PRU LIFE': { symbols: ['ICICIPRULI'], name: 'ICICI Prudential Life Insurance' },
-    'ICICI PRU': { symbols: ['ICICIPRULI'], name: 'ICICI Prudential Life Insurance' },
+    'ICICI LIFE INSURANCE': { symbols: ['ICICILIFE', 'ICICIPRULI'], name: 'ICICI Life Insurance' },
+    'ICICI LIFE': { symbols: ['ICICILIFE', 'ICICIPRULI'], name: 'ICICI Life Insurance' },
+    'ICICILIFE': { symbols: ['ICICILIFE', 'ICICIPRULI'], name: 'ICICI Life Insurance' },
+    'ICICIPRULI': { symbols: ['ICICIPRULI', 'ICICILIFE'], name: 'ICICI Life Insurance (ICICIPRULI)' },
+    'ICICI PRUDENTIAL': { symbols: ['ICICIPRULI', 'ICICILIFE'], name: 'ICICI Life Insurance (formerly ICICI Prudential Life)' },
+    'ICICI PRU LIFE': { symbols: ['ICICIPRULI', 'ICICILIFE'], name: 'ICICI Life Insurance (formerly ICICI Prudential Life)' },
+    'ICICI PRU': { symbols: ['ICICIPRULI', 'ICICILIFE'], name: 'ICICI Life Insurance (formerly ICICI Prudential Life)' },
     'ICICI SECURITIES': { symbols: ['ISEC'], name: 'ICICI Securities' },
-    'ICICI': { symbols: ['ICICIBANK', 'ICICIGI', 'ICICIPRULI', 'ISEC'], name: 'ICICI Group', isGroup: true },
+    'ICICI': { symbols: ['ICICIBANK', 'ICICIGI', 'ICICIPRULI', 'ICICILIFE', 'ISEC'], name: 'ICICI Group', isGroup: true },
 
     // HDFC
     'HDFC BANK': { symbols: ['HDFCBANK'], name: 'HDFC Bank' },
@@ -809,7 +813,10 @@ const PortfolioAssistant = (() => {
   // ── Helper: Fetch Live Market Quote & Price History ────────────────────────
   async function fetchMarketResearch(symbol, range = '1y') {
     const isIndex = symbol.startsWith('^');
-    const ticker = isIndex || symbol.endsWith('.NS') || symbol.endsWith('.BO') ? symbol : `${symbol}.NS`;
+    const resolved = (!isIndex && !symbol.endsWith('.NS') && !symbol.endsWith('.BO') && typeof resolveYahooSymbol === 'function')
+      ? resolveYahooSymbol(symbol)
+      : symbol;
+    const ticker = isIndex || resolved.endsWith('.NS') || resolved.endsWith('.BO') ? resolved : `${resolved}.NS`;
     const rawUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=${range}&interval=1mo`;
 
     try {

@@ -219,6 +219,10 @@ header {
   color: var(--accent-red);
 }
 
+.refresh-status.warn {
+  color: var(--accent-amber);
+}
+
 .auto-refresh-badge {
   display: none;
   font-size: 0.72rem;

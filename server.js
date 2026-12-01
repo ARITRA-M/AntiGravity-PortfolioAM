@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { pullFromCloud, commitAndPush } = require('./scripts/git-sync');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -252,15 +252,21 @@ app.get('/api/stock-prev-close/:symbol', async (req, res) => {
 
 // Combined Yahoo Finance quote: price + prevClose in a single request
 // Used for REITs (which are not on Google Finance) and as a fallback for all stocks on GitHub Pages.
+const YAHOO_SYMBOL_ALIASES = { ICICIPRULI: 'ICICILIFE' };
+function resolveServerYahooSymbol(symbol) {
+  const upper = String(symbol || '').toUpperCase();
+  return YAHOO_SYMBOL_ALIASES[upper] || upper;
+}
+
 app.get('/api/stock-quote-yahoo/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
-  const yahooSymbol = symbol.replace(/-RR$/, '');
+  const yahooSymbol = resolveServerYahooSymbol(symbol);
   const cacheKey = `yahoo:${symbol}`;
 
   const cached = getCached(cacheKey);
   if (cached) return res.json({ ...cached, cached: true });
 
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${yahooSymbol}.NS`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}.NS`;
   try {
     const response = await fetchWithTimeout(url, {
       headers: {
@@ -276,8 +282,9 @@ app.get('/api/stock-quote-yahoo/:symbol', async (req, res) => {
     const price = r.meta.regularMarketPrice;
     // chartPreviousClose is the clean previous trading day's close
     const prevClose = r.meta.chartPreviousClose ?? r.meta.previousClose ?? null;
+    const asOf = r.meta.regularMarketTime ? r.meta.regularMarketTime * 1000 : null;
 
-    const result = { symbol, price, prevClose, source: 'yahoo', timestamp: Math.floor(Date.now() / 1000) };
+    const result = { symbol, price, prevClose, asOf, source: 'yahoo', timestamp: Math.floor(Date.now() / 1000) };
     setCache(cacheKey, result);
     res.json(result);
   } catch (e) {
@@ -548,100 +555,9 @@ app.post('/api/chat', async (req, res) => {
 });
 
 // ── Commit portfolio data to GitHub (one-click deploy) ───────────────────
-const ALLOWED_SAVE_KEYS = new Set(['portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
-  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base']);
-
 app.post('/api/commit-data', (req, res) => {
   try {
-    const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-    const commitMsg = `Update portfolio data ${todayStr}`;
-    const results = [];
-
-    // 1. Save JSON data files
-    const dataDir = path.join(__dirname, 'data');
-    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-    let savedCount = 0;
-    for (const [key, value] of Object.entries(req.body)) {
-      if (ALLOWED_SAVE_KEYS.has(key)) {
-        const filePath = path.join(dataDir, key + '.json');
-        fs.writeFileSync(filePath, JSON.stringify(value, null, 2), 'utf-8');
-        savedCount++;
-      }
-    }
-    results.push(`Saved ${savedCount} data files`);
-
-    // 2. Bump APP_VERSION in app.js → today's date
-    const appJsPath = path.join(__dirname, 'app.js');
-    const appContent = fs.readFileSync(appJsPath, 'utf-8');
-    const appUpdated = appContent.replace(
-      /const APP_VERSION\s*=\s*'[\d-]+'/,
-      `const APP_VERSION = '${todayStr}'`
-    );
-    if (appUpdated !== appContent) {
-      fs.writeFileSync(appJsPath, appUpdated, 'utf-8');
-      results.push(`APP_VERSION → ${todayStr}`);
-    }
-
-    // 3. Bump CACHE_NAME in sw.js → increment vN → vN+1
-    const swJsPath = path.join(__dirname, 'sw.js');
-    const swContent = fs.readFileSync(swJsPath, 'utf-8');
-    const verMatch = swContent.match(/portfolio-analytics-v(\d+)/);
-    if (verMatch) {
-      const newVer = parseInt(verMatch[1]) + 1;
-      const swUpdated = swContent.replace(
-        `portfolio-analytics-v${verMatch[1]}`,
-        `portfolio-analytics-v${newVer}`
-      );
-      fs.writeFileSync(swJsPath, swUpdated, 'utf-8');
-      results.push(`CACHE_NAME → v${newVer}`);
-    }
-
-    // 4. Git operations
-    const repoDir = __dirname;
-    const execOpts = { cwd: repoDir, encoding: 'utf-8', timeout: 45000, maxBuffer: 10 * 1024 * 1024 };
-
-    // 4a. git add -A
-    execSync('git add -A', execOpts);
-    results.push('git add -A');
-
-    // 4b. git commit (only if there are staged changes to prevent crashing on clean working tree)
-    const stagedFiles = execSync('git diff --cached --name-only', execOpts).trim();
-    if (stagedFiles) {
-      execSync(`git commit -m "${commitMsg}"`, execOpts);
-      results.push(`git commit: "${commitMsg}"`);
-    } else {
-      results.push('git commit: working tree already clean (no new staged changes)');
-    }
-
-    // 4c. Current branch
-    const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
-
-    // 4d. Rebase on remote before push in case Cloudflare Worker or remote has new commits
-    try {
-      execSync(`git pull --rebase origin ${branch}`, execOpts);
-      results.push(`git pull --rebase: synced with origin/${branch}`);
-    } catch (pullErr) {
-      console.warn('git pull --rebase note:', (pullErr.stderr || pullErr.message || '').toString().trim());
-      try { execSync('git rebase --abort', execOpts); } catch (_) {}
-    }
-
-    // 4e. git push current branch
-    const pushOutput = execSync(`git push origin ${branch}`, execOpts).toString().trim();
-    results.push(`git push: ${branch} (${pushOutput.split('\n').pop() || 'ok'})`);
-
-    // 4f. GitHub Pages deploys from `main` (static.yml: on push to main). If we
-    // committed on a different branch, fast-forward `main` to this commit so the
-    // live site actually updates.
-    if (branch !== 'main') {
-      try {
-        execSync(`git push origin ${branch}:main`, execOpts);
-        results.push(`git push: ${branch} → main (Pages deploy)`);
-      } catch (e) {
-        results.push(`⚠️ could not fast-forward main: ${(e.stderr || e.message || '').split('\n').pop()}`);
-        throw e;
-      }
-    }
-
+    const results = commitAndPush(__dirname, req.body);
     console.log(`✅ ${results.join(' | ')}`);
     res.json({ success: true, message: `✅ Committed & pushed! GitHub Pages will update shortly.`, details: results });
   } catch (e) {
@@ -654,22 +570,9 @@ app.post('/api/commit-data', (req, res) => {
 // ── Pull latest changes from GitHub (for local syncing) ─────────────────────
 app.post('/api/git-pull', (req, res) => {
   try {
-    const repoDir = __dirname;
-    const execOpts = { cwd: repoDir, encoding: 'utf-8', timeout: 30000 };
-    
-    const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
-    
-    execSync('git fetch origin', execOpts);
-    let output;
-    try {
-      output = execSync(`git pull origin ${branch}`, execOpts).trim();
-    } catch (pullErr) {
-      execSync('git checkout -- data/', execOpts);
-      output = execSync(`git pull origin ${branch}`, execOpts).trim();
-    }
-    console.log(`✅ git pull successful: ${output.split('\n').pop() || 'ok'}`);
-    
-    res.json({ success: true, message: 'Successfully pulled latest changes', details: output });
+    const result = pullFromCloud(__dirname);
+    console.log(`✅ git pull successful: ${result.details}`);
+    res.json(result);
   } catch (e) {
     const errMsg = e.stderr || e.message || 'Unknown error';
     console.error('Git pull failed:', errMsg);
