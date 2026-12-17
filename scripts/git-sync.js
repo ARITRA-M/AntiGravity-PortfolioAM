@@ -1,0 +1,164 @@
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
+
+const ALLOWED_SAVE_KEYS = new Set([
+  'portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
+  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base',
+]);
+
+function hasRemoteRef(ref, execOpts) {
+  try {
+    execSync(`git show-ref --verify --quiet ${ref}`, execOpts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pull latest cloud data from GitHub into the local working tree.
+ * Mobile/Cloudflare Worker syncs always commit to `origin/main`, so when local
+ * is checked out on a feature branch we also sync `origin/main` into the
+ * current branch (fast-forward when possible, otherwise merging or checking
+ * out `data/` from `origin/main`).
+ */
+function pullFromCloud(repoDir) {
+  const execOpts = { cwd: repoDir, encoding: 'utf-8', timeout: 30000 };
+  const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
+  const details = [];
+
+  execSync('git fetch origin', execOpts);
+  try { execSync('git checkout -- data/', execOpts); } catch (_) {}
+
+  if (hasRemoteRef(`refs/remotes/origin/${branch}`, execOpts)) {
+    const out = execSync(`git pull origin ${branch}`, execOpts).trim();
+    details.push(`${branch}: ${out.split('\n').pop() || 'ok'}`);
+  }
+
+  if (branch !== 'main' && hasRemoteRef('refs/remotes/origin/main', execOpts)) {
+    const ahead = Number(execSync('git rev-list --count HEAD..origin/main', execOpts).trim() || '0');
+    if (ahead > 0) {
+      try {
+        execSync('git merge --ff-only origin/main', execOpts);
+        details.push(`fast-forwarded ${ahead} commit(s) from origin/main`);
+      } catch (_) {
+        try {
+          execSync('git merge --no-edit -X theirs origin/main', execOpts);
+          details.push(`merged ${ahead} commit(s) from origin/main`);
+        } catch (_mergeErr) {
+          try { execSync('git merge --abort', execOpts); } catch (_) {}
+          execSync('git checkout origin/main -- data/', execOpts);
+          details.push('updated data/ from origin/main');
+        }
+      }
+    }
+    try { execSync('git fetch origin main:main', execOpts); } catch (_) {}
+  }
+
+  return {
+    success: true,
+    message: 'Successfully pulled latest changes',
+    details: details.join(' | ') || 'Already up to date.',
+  };
+}
+
+/**
+ * Persist portfolio JSON payloads, bump cache versions, commit, and push
+ * both the current branch and `main` (GitHub Pages deploy branch).
+ */
+function commitAndPush(repoDir, payload) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const commitMsg = `Update portfolio data ${todayStr}`;
+  const results = [];
+
+  const dataDir = path.join(repoDir, 'data');
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+  let savedCount = 0;
+  for (const [key, value] of Object.entries(payload || {})) {
+    if (ALLOWED_SAVE_KEYS.has(key)) {
+      fs.writeFileSync(path.join(dataDir, key + '.json'), JSON.stringify(value, null, 2), 'utf-8');
+      savedCount++;
+    }
+  }
+  results.push(`Saved ${savedCount} data files`);
+
+  const appJsPath = path.join(repoDir, 'app.js');
+  const appContent = fs.readFileSync(appJsPath, 'utf-8');
+  const appUpdated = appContent.replace(
+    /const APP_VERSION\s*=\s*'[\d-]+'/,
+    `const APP_VERSION = '${todayStr}'`
+  );
+  if (appUpdated !== appContent) {
+    fs.writeFileSync(appJsPath, appUpdated, 'utf-8');
+    results.push(`APP_VERSION → ${todayStr}`);
+  }
+
+  const swJsPath = path.join(repoDir, 'sw.js');
+  const swContent = fs.readFileSync(swJsPath, 'utf-8');
+  const verMatch = swContent.match(/portfolio-analytics-v(\d+)/);
+  if (verMatch) {
+    const newVer = parseInt(verMatch[1], 10) + 1;
+    const swUpdated = swContent.replace(
+      `portfolio-analytics-v${verMatch[1]}`,
+      `portfolio-analytics-v${newVer}`
+    );
+    fs.writeFileSync(swJsPath, swUpdated, 'utf-8');
+    results.push(`CACHE_NAME → v${newVer}`);
+  }
+
+  const execOpts = { cwd: repoDir, encoding: 'utf-8', timeout: 45000, maxBuffer: 10 * 1024 * 1024 };
+  execSync('git add -A', execOpts);
+  results.push('git add -A');
+
+  const stagedFiles = execSync('git diff --cached --name-only', execOpts).trim();
+  if (stagedFiles) {
+    execSync(`git commit -m "${commitMsg}"`, execOpts);
+    results.push(`git commit: "${commitMsg}"`);
+  } else {
+    results.push('git commit: working tree already clean (no new staged changes)');
+  }
+
+  const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
+  execSync('git fetch origin', execOpts);
+
+  if (hasRemoteRef(`refs/remotes/origin/${branch}`, execOpts)) {
+    try {
+      execSync(`git pull --rebase origin ${branch}`, execOpts);
+      results.push(`git pull --rebase: synced with origin/${branch}`);
+    } catch (pullErr) {
+      console.warn('git pull --rebase note:', (pullErr.stderr || pullErr.message || '').toString().trim());
+      try { execSync('git rebase --abort', execOpts); } catch (_) {}
+    }
+  }
+
+  if (branch !== 'main' && hasRemoteRef('refs/remotes/origin/main', execOpts)) {
+    const ahead = Number(execSync('git rev-list --count HEAD..origin/main', execOpts).trim() || '0');
+    if (ahead > 0) {
+      try {
+        execSync('git merge --no-edit -X ours origin/main', execOpts);
+        results.push(`merged origin/main (${ahead} commit(s)) keeping local commit`);
+      } catch (mergeErr) {
+        try { execSync('git merge --abort', execOpts); } catch (_) {}
+        throw mergeErr;
+      }
+    }
+  }
+
+  const pushOutput = execSync(`git push origin ${branch}`, execOpts).toString().trim();
+  results.push(`git push: ${branch} (${pushOutput.split('\n').pop() || 'ok'})`);
+
+  if (branch !== 'main') {
+    try {
+      execSync(`git push origin ${branch}:main`, execOpts);
+      results.push(`git push: ${branch} → main (Pages deploy)`);
+    } catch (e) {
+      results.push(`⚠️ could not fast-forward main: ${(e.stderr || e.message || '').split('\n').pop()}`);
+      throw e;
+    }
+  }
+
+  return results;
+}
+
+module.exports = { ALLOWED_SAVE_KEYS, pullFromCloud, commitAndPush };

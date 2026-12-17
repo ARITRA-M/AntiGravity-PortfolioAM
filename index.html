@@ -1,0 +1,1804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f19">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Portfolio Analytics">
+  <title>Portfolio Intelligence & Performance Analytics</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=233">
+  <!-- Chart.js: deferred so it doesn't block first paint on mobile networks.
+       SheetJS (xlsx) is loaded on demand by js/export.js at export time. -->
+  <script defer src="vendor/chart.umd.js"></script>
+  <script>
+    // Detect if running on GitHub Pages (no local backend server)
+    window.__isGitHubPages = window.location.hostname.includes('github.io') ||
+                             window.location.hostname.includes('pages.dev') ||
+                             (!window.location.hostname.includes('localhost') &&
+                              !window.location.hostname.includes('127.0.0.1'));
+
+    // "Static mode": the app is served by a plain file server with no portfolio
+    // backend — GitHub Pages, OR a local static server (`npm run static`). In
+    // this mode the app unlocks by decrypting the data files in the browser and
+    // fetches live prices through public CORS proxies, identical to the hosted
+    // version. Known static hosts are assumed static immediately; on localhost
+    // we probe for the backend so the very same files work either way.
+    window.__staticMode = window.__isGitHubPages;
+    // Probe for a portfolio backend. Reusable so it can be re-run at unlock
+    // time — the server may be started or stopped after the page has loaded,
+    // and a stale once-at-load value otherwise causes "Failed to fetch".
+    window.__detectStaticMode = async () => {
+      if (window.__isGitHubPages) return (window.__staticMode = true);
+      try {
+        const r = await fetch('api/session', { headers: { Accept: 'application/json' } });
+        if (r.status === 401) {
+          window.__staticMode = false;            // real backend, just locked
+        } else if (r.ok) {
+          const ct = r.headers.get('content-type') || '';
+          const body = ct.includes('json') ? await r.json().catch(() => null) : null;
+          window.__staticMode = !(body && typeof body.authenticated !== 'undefined');
+        } else {
+          window.__staticMode = true;             // 404/500 → no such endpoint
+        }
+      } catch (_) {
+        window.__staticMode = true;               // nothing answered → no backend
+      }
+      return window.__staticMode;
+    };
+    window.__staticModeReady = window.__detectStaticMode();
+  </script>
+</head>
+<body>
+
+  <div class="app-container">
+    <!-- Header -->
+    <header>
+      <div class="brand-section">
+        <h1>Portfolio Analytics</h1>
+        <p>Interactive long-term performance & asset intelligence dashboard</p>
+        <div class="header-actions">
+          <button class="copilot-header-btn" id="header-copilot-btn" onclick="toggleCopilot()" title="Ask Copilot natural language questions about your portfolio and market trends">
+            <span class="copilot-sparkle">✨</span>
+            <span>Ask Copilot</span>
+          </button>
+          <button class="upload-btn" onclick="switchTab('manage')" title="Add transactions, update balances, close a period, or back up your data">✏️ Manage Portfolio</button>
+          <button class="commit-btn" id="commit-btn" onclick="commitData()" style="display:none;" title="Save data to disk, bump versions, and push to GitHub so all devices stay in sync">🚀 Commit</button>
+          <span class="upload-status" id="upload-status">Portfolio loaded</span>
+          <button class="refresh-btn" id="refresh-prices-btn" onclick="refreshPrices()" title="Fetch latest prices from the internet">
+            <span class="refresh-icon">⟳</span>
+            <span class="refresh-text">Refresh Prices</span>
+          </button>
+          <span class="auto-refresh-badge" id="auto-refresh-badge" title="Auto-refresh active during market hours (9:15 AM – 3:30 PM IST)"></span>
+          <span class="refresh-status" id="refresh-status"></span>
+          <span class="data-freshness" id="data-freshness">Bundled data, not live refreshed</span>
+        </div>
+      </div>
+      <div class="time-badge" id="live-time-badge">
+        Loading Portfolio Date...
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <div class="tabs-navigation">
+      <button class="tab-btn active" onclick="switchTab('overview')">Overview</button>
+      <button class="tab-btn" onclick="switchTab('stocks')">Stock Analytics</button>
+      <button class="tab-btn" onclick="switchTab('mfs')">Mutual Fund Analytics</button>
+      <button class="tab-btn" onclick="switchTab('growth')">Growth & Benchmark</button>
+      <button class="tab-btn" onclick="switchTab('fixed-income')">Other Investments & Real Estate</button>
+      <button class="tab-btn" onclick="switchTab('monthly')">Periodic Performance</button>
+      <button class="tab-btn" onclick="switchTab('xray')">Portfolio X-Ray</button>
+      <button class="tab-btn" onclick="switchTab('manage')">✏️ Manage Portfolio</button>
+    </div>
+
+    <!-- Slim KPI bar — always visible, 4 cards only -->
+    <section class="kpi-slim-bar">
+      <div class="kpi-slim-card" style="--card-accent: #34d399;">
+        <div class="kpi-slim-icon">💼</div>
+        <div class="kpi-slim-body">
+          <div class="kpi-slim-label">Net Worth</div>
+          <div class="kpi-slim-value" id="kpi-net-worth"></div>
+          <div class="kpi-slim-sub">Total portfolio</div>
+          <div class="kpi-slim-sub" id="kpi-net-worth-leverage" style="color: #0ea5e9; font-weight: 500;">Gross Assets − Liabilities</div>
+          <div class="kpi-slim-sub">XIRR: <span id="kpi-portfolio-xirr" class="kpi-slim-pct">—</span></div>
+        </div>
+      </div>
+      <div class="kpi-slim-card" style="--card-accent: #3b82f6;">
+        <div class="kpi-slim-icon">📈</div>
+        <div class="kpi-slim-body">
+          <div class="kpi-slim-label">Equity</div>
+          <div class="kpi-slim-value" id="kpi-equity-val"></div>
+          <div class="kpi-slim-sub"><span id="kpi-equity-pct" class="kpi-slim-pct">0%</span> of portfolio</div>
+          <div class="kpi-slim-sub">XIRR: <span id="kpi-equity-xirr" class="kpi-slim-pct">—</span></div>
+        </div>
+      </div>
+      <div class="kpi-slim-card" style="--card-accent: #8b5cf6;">
+        <div class="kpi-slim-icon">🏦</div>
+        <div class="kpi-slim-body">
+          <div class="kpi-slim-label">Debt + Gold</div>
+          <div class="kpi-slim-value" id="kpi-debt-val"></div>
+          <div class="kpi-slim-sub"><span id="kpi-debt-pct" class="kpi-slim-pct">0%</span> of portfolio</div>
+          <div class="kpi-slim-sub">XIRR: <span id="kpi-debt-xirr" class="kpi-slim-pct">—</span></div>
+        </div>
+      </div>
+      <div class="kpi-slim-card" style="--card-accent: #f59e0b;">
+        <div class="kpi-slim-icon">💎</div>
+        <div class="kpi-slim-body">
+          <div class="kpi-slim-label">Real Estate</div>
+          <div class="kpi-slim-value" id="kpi-re-val"></div>
+          <div class="kpi-slim-sub"><span id="kpi-re-pct" class="kpi-slim-pct">0%</span> of portfolio</div>
+          <div class="kpi-slim-sub">XIRR: <span id="kpi-re-xirr" class="kpi-slim-pct">—</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== OVERVIEW TAB ==================== -->
+    <div id="overview-tab" class="tab-content active">
+      <!-- Overview Sub-tabs -->
+      <div class="overview-subtabs">
+        <div class="seg-filter seg-lg">
+          <div class="seg-thumb"></div>
+          <button class="subtab-btn active" onclick="switchOverviewSubtab('daily', this)">📊 Daily</button>
+          <button class="subtab-btn" onclick="switchOverviewSubtab('monthly', this)">📈 Monthly</button>
+          <button class="subtab-btn" onclick="switchOverviewSubtab('market', this)">🌐 Market</button>
+        </div>
+      </div>
+
+      <!-- Daily Overview Section -->
+      <div id="overview-daily" class="overview-subcontent active">
+        <!-- Summary KPIs injected here — click cards to filter table -->
+        <div class="tab-kpi-bar" id="daily-summary-kpis" style="margin-bottom: 1.5rem;"></div>
+
+        <div class="dashboard-grid">
+          <!-- Daily Top Gainers (across Stocks & MFs by value) -->
+          <div class="chart-card full-width-card">
+            <div class="chart-header">
+              <h3 id="daily-overview-title">Daily Performance</h3>
+            </div>
+            <div class="table-wrapper">
+              <table id="daily-overview-table">
+                <thead>
+                  <tr>
+                    <th onclick="sortDailyOverview(0)">Instrument</th>
+                    <th onclick="sortDailyOverview(1)" style="text-align: right;">Quantity</th>
+                    <th onclick="sortDailyOverview(2)" style="text-align: right;">Previous Rate (₹)</th>
+                    <th onclick="sortDailyOverview(3)" style="text-align: right;">Current Rate (₹)</th>
+                    <th onclick="sortDailyOverview(4)" style="text-align: right;">Change (₹)</th>
+                    <th onclick="sortDailyOverview(5)" style="text-align: right;">Change %</th>
+                    <th onclick="sortDailyOverview(6)" style="text-align: right;" title="When this price was last updated">Last Update</th>
+                  </tr>
+                </thead>
+                <tbody id="daily-overview-body">
+                  <!-- Dynamically populated -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Monthly Overview Section -->
+      <div id="overview-monthly" class="overview-subcontent">
+        <!-- Summary KPIs injected here — click cards to filter table -->
+        <div class="tab-kpi-bar" id="monthly-summary-kpis" style="margin-bottom: 1.5rem;"></div>
+
+        <div class="dashboard-grid">
+          <!-- Monthly Top Gainers (from last upload) -->
+          <div class="chart-card full-width-card">
+            <div class="chart-header">
+              <h3 id="monthly-overview-title">🏆 MTD Performance</h3>
+            </div>
+            <div class="table-wrapper">
+              <table id="monthly-overview-table">
+                <thead>
+                  <tr>
+                    <th onclick="sortMonthlyOverview(0)">Instrument</th>
+                    <th onclick="sortMonthlyOverview(1)" style="text-align: right;">Quantity</th>
+                    <th onclick="sortMonthlyOverview(2)" style="text-align: right;">Base Value (₹ L)</th>
+                    <th onclick="sortMonthlyOverview(3)" style="text-align: right;">Current Value (₹ L)</th>
+                    <th onclick="sortMonthlyOverview(4)" style="text-align: right;">Gain (₹ L)</th>
+                    <th onclick="sortMonthlyOverview(5)" style="text-align: right;">Gain %</th>
+                    <th onclick="sortMonthlyOverview(6)" style="text-align: right;" title="When this price was last updated">Last Update</th>
+                  </tr>
+                </thead>
+                <tbody id="monthly-overview-body">
+                  <!-- Dynamically populated -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Market Overview Section -->
+      <div id="overview-market" class="overview-subcontent">
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Market Overview — National, Sectoral &amp; Global Indices</h3>
+            <div class="seg-filter" id="market-period-seg" role="tablist" aria-label="Market period">
+              <div class="seg-thumb"></div>
+              <button data-mode="daily" class="active" onclick="setMarketOverviewMode('daily')">1D</button>
+              <button data-mode="mtd" onclick="setMarketOverviewMode('mtd')">MTD</button>
+              <button data-mode="m1" onclick="setMarketOverviewMode('m1')">1M</button>
+              <button data-mode="m3" onclick="setMarketOverviewMode('m3')">3M</button>
+              <button data-mode="m6" onclick="setMarketOverviewMode('m6')">6M</button>
+              <button data-mode="y1" onclick="setMarketOverviewMode('y1')">1Y</button>
+              <button data-mode="y3" onclick="setMarketOverviewMode('y3')">3Y</button>
+              <button data-mode="y5" onclick="setMarketOverviewMode('y5')">5Y</button>
+            </div>
+          </div>
+          <p class="manage-hint" id="market-overview-status">Loading market data…</p>
+          <div id="market-overview-grid"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== GROWTH & BENCHMARK TAB ==================== -->
+    <div id="growth-tab" class="tab-content">
+      <!-- Common time-period filter for ALL graphs in this tab -->
+      <div class="chart-header" style="display:flex; align-items:center; justify-content:flex-end; gap:0.75rem; margin-bottom:1rem; flex-wrap:wrap;">
+        <span style="font-size:0.85rem; color:var(--text-secondary);">Time period</span>
+        <div class="seg-filter" id="growth-time-seg" title="Applies to every chart in this tab">
+          <div class="seg-thumb"></div>
+          <button data-val="3M" onclick="setGrowthPeriod('3M', this)">3M</button>
+          <button data-val="6M" onclick="setGrowthPeriod('6M', this)">6M</button>
+          <button data-val="1Y" class="active" onclick="setGrowthPeriod('1Y', this)">1Y</button>
+          <button data-val="3Y" onclick="setGrowthPeriod('3Y', this)">3Y</button>
+          <button data-val="5Y" onclick="setGrowthPeriod('5Y', this)">5Y</button>
+          <button data-val="ALL" onclick="setGrowthPeriod('ALL', this)">All</button>
+        </div>
+      </div>
+      <div class="dashboard-grid">
+        <!-- 1. Net Worth Progression (headline chart) -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Net Worth Progression</h3>
+          </div>
+          <div class="chart-container">
+            <canvas id="net-worth-growth-chart"></canvas>
+          </div>
+          <div class="table-wrapper scroll-capped" style="margin-top:1rem;">
+            <table id="networth-snapshot-table" class="modern-table">
+              <thead>
+                <tr><th>Period</th><th style="text-align:right">Net Worth</th><th style="text-align:right">Change</th><th style="text-align:right">New Investment</th><th style="text-align:right">Market Return</th></tr>
+              </thead>
+              <tbody id="networth-snapshot-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 2. Invested vs Valuation Trend -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Valuation Growth vs. Total Cumulative Capital Invested</h3>
+            <div class="time-filters">
+              <select id="capval-asset-filter" class="select-filter" onchange="applyGrowthTimeFilter()" title="Which assets to show valuation vs. capital invested for">
+                <option value="total" selected>Total Portfolio</option>
+                <option value="combined">Stocks + MFs</option>
+                <option value="stocks">Stocks</option>
+                <option value="mfs">Mutual Funds</option>
+              </select>
+            </div>
+          </div>
+          <div class="chart-container">
+            <canvas id="capital-vs-valuation-chart"></canvas>
+          </div>
+        </div>
+        <!-- Benchmark Comparison Chart -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <div>
+              <h3 id="benchmark-chart-heading" style="margin:0;">Portfolio vs Benchmark Comparison</h3>
+              <p style="font-size:0.75rem; color:var(--text-muted); margin:0.15rem 0 0;">Time-weighted return (contribution-timing neutral) — indexed to 100 at start.</p>
+            </div>
+            <div class="time-filters">
+              <select id="benchmark-component" class="select-filter" onchange="updateBenchmarkChart()" title="Which part of the portfolio to compare against the benchmark">
+                <option value="combined" selected>Stocks + MFs</option>
+                <option value="stocks">Stocks</option>
+                <option value="mfs">Mutual Funds</option>
+                <option value="total">Total Portfolio</option>
+              </select>
+              <select id="benchmark-select" class="select-filter" onchange="updateBenchmarkChart()">
+                <option value="nifty50">Nifty 50</option>
+                <option value="sensex">Sensex</option>
+                <option value="spx">S&P 500</option>
+                <option value="gold">Gold</option>
+              </select>
+            </div>
+          </div>
+          <div class="chart-container">
+            <canvas id="benchmark-comparison-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Performance Comparison: Portfolio components vs Benchmarks -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Performance Comparison — Portfolio vs Benchmarks</h3>
+            <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 0;">
+              <strong>XIRR</strong> is money-weighted (reflects your contribution timing). <strong>Annualized</strong> is time-weighted (contribution-timing neutral — matches the graph above). Benchmark figures replay your monthly contributions into the benchmark at its month-end price.
+            </p>
+          </div>
+          <div class="table-wrapper">
+            <table id="xirr-comparison-table" class="modern-table">
+              <thead>
+                <tr><th>Strategy</th><th style="text-align:right">XIRR<br><span style="font-weight:400;font-size:0.7rem;color:var(--text-muted)">money-weighted</span></th><th style="text-align:right">Annualized<br><span style="font-weight:400;font-size:0.7rem;color:var(--text-muted)">time-weighted</span></th><th style="text-align:right">Total Invested</th><th style="text-align:right">Current Value</th><th style="text-align:right">Absolute Gain</th></tr>
+              </thead>
+              <tbody id="xirr-comparison-body"><!-- populated dynamically --></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 5. Asset Allocation Over Time (category or component view) -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Asset Allocation Over Time (%)</h3>
+            <div class="time-filters">
+              <select id="alloc-view-filter" class="select-filter" onchange="applyGrowthTimeFilter()" title="Category groups (Equity/Debt/...) or the individual components">
+                <option value="category" selected>By Category</option>
+                <option value="component">By Component</option>
+              </select>
+            </div>
+          </div>
+          <div class="chart-container">
+            <canvas id="allocation-stacked-bar-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- 6. Component XIRR Over Time -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Annualized Returns (XIRR) Over Time</h3>
+          </div>
+          <div class="chart-container">
+            <canvas id="component-xirr-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- 7. Rolling Returns Comparison -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Rolling Returns Comparison (1Y)</h3>
+          </div>
+          <div class="chart-container">
+            <canvas id="rolling-returns-chart"></canvas>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="stocks-tab" class="tab-content">
+      <!-- Stocks context KPI bar -->
+      <div class="tab-kpi-bar">
+        <div class="tab-kpi-card" style="--card-accent: #6366f1;">
+          <div class="tab-kpi-label">Stocks Value</div>
+          <div class="tab-kpi-value" id="kpi-stocks-uploaded"></div>
+          <div class="tab-kpi-sub">Overall gain: <span id="kpi-stocks-gain">+0.00 L</span> (<span id="kpi-stocks-gain-pct">0.0%</span>)</div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #3b82f6;">
+          <div class="tab-kpi-label">Active Holdings</div>
+          <div class="tab-kpi-value" id="kpi-stocks-active-count"></div>
+          <div class="tab-kpi-sub">Stocks currently held</div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #10b981;">
+          <div class="tab-kpi-label">Overall XIRR</div>
+          <div class="tab-kpi-value" id="kpi-stocks-best-xirr"></div>
+          <div class="tab-kpi-sub" id="kpi-stocks-best-xirr-name">Equity portfolio</div>
+        </div>
+      </div>
+
+      <!-- Short-term performance vs Nifty 50 (last ~30 days, daily) -->
+      <div class="chart-card full-width-card">
+        <div class="chart-header">
+          <h3>Stock Portfolio vs Nifty 50 — Last 30 Days</h3>
+        </div>
+        <p id="stock-perf-status" style="font-size: 0.8rem; color: var(--text-secondary); margin: -0.25rem 0 0.75rem;">Loading last 30 days…</p>
+        <div class="chart-container" style="height: 320px;">
+          <canvas id="stock-perf-chart"></canvas>
+        </div>
+      </div>
+
+
+      <div class="dashboard-grid">
+        <!-- Charts Section (on top, before graphs) -->
+        <!-- Stock Sector Allocation Chart -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Equity Portfolio Sector Distribution Over Time</h3>
+          </div>
+          <div class="chart-container" style="height: 420px;">
+            <canvas id="stock-sector-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Market Cap Distribution Chart -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Equity Portfolio Market Cap Distribution Over Time</h3>
+            <div class="time-filters">
+              <div class="seg-filter">
+                <div class="seg-thumb"></div>
+                <button id="cap-mode-value" class="subtab-btn active" onclick="switchCapMode('value', this)">By Value</button>
+                <button id="cap-mode-count" class="subtab-btn" onclick="switchCapMode('count', this)">By Count</button>
+              </div>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 420px;">
+            <canvas id="stock-cap-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Stock Holdings Table (click any row to expand history inline) -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Current Stock Holdings</h3>
+            <div class="table-header-controls">
+              <input type="text" id="stock-search" class="search-input" placeholder="Search stock or sector..." oninput="filterStocksTable()">
+              <select id="stock-sector-filter" class="select-filter" onchange="filterStocksTable()">
+                <option value="ALL">All Sectors</option>
+                <!-- Dynamically populated -->
+              </select>
+            </div>
+          </div>
+          <div class="table-wrapper" id="stocks-table-wrapper">
+            <table id="stocks-table">
+              <thead>
+                <tr>
+                  <th onclick="sortStocks(0)">Instrument</th>
+                  <th onclick="sortStocks(1)">Sector</th>
+                  <th onclick="sortStocks(2)" style="text-align: right;">Qty.</th>
+                  <th onclick="sortStocks(3)" style="text-align: right;">Current LTP (₹)</th>
+                  <th onclick="sortStocks(4)" style="text-align: right;">Purchase Price (₹)</th>
+                  <th onclick="sortStocks(5)" style="text-align: right;">Invested (₹)</th>
+                  <th onclick="sortStocks(6)" style="text-align: right;">Valuation (₹)</th>
+                  <th onclick="sortStocks(7)" style="text-align: right;">P&L (₹)</th>
+                  <th onclick="sortStocks(8)" style="text-align: right;">Gain %</th>
+                  <th onclick="sortStocks(9)" style="text-align: right;" title="Money-weighted annualized return including dividends received">XIRR</th>
+                  <th onclick="sortStocks(10)" style="text-align: right;" title="Trailing 12-month dividends ÷ current value">Div Yield %</th>
+                  <th onclick="sortStocks(11)" style="text-align: right;" title="Market timestamp the price belongs to (not the refresh time)">Price As Of</th>
+                </tr>
+              </thead>
+              <tbody id="stocks-table-body">
+                <!-- Dynamically populated -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== MUTUAL FUND TAB ==================== -->
+    <div id="mfs-tab" class="tab-content">
+      <!-- MF context KPI bar -->
+      <div class="tab-kpi-bar">
+        <div class="tab-kpi-card" style="--card-accent: #10b981;">
+          <div class="tab-kpi-label">MF Value</div>
+          <div class="tab-kpi-value" id="kpi-mfs-uploaded"></div>
+          <div class="tab-kpi-sub">Overall gain: <span id="kpi-mfs-gain">+0.00 L</span> (<span id="kpi-mfs-gain-pct">0.0%</span>)</div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #3b82f6;">
+          <div class="tab-kpi-label">Active Funds</div>
+          <div class="tab-kpi-value" id="kpi-mfs-active-count"></div>
+          <div class="tab-kpi-sub">Funds currently held</div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+          <div class="tab-kpi-label">Overall XIRR</div>
+          <div class="tab-kpi-value" id="kpi-mfs-best-xirr"></div>
+          <div class="tab-kpi-sub" id="kpi-mfs-best-xirr-name">MF portfolio</div>
+        </div>
+      </div>
+
+      <!-- Short-term performance vs Nifty 50 (last ~30 days, daily) -->
+      <div class="chart-card full-width-card">
+        <div class="chart-header">
+          <h3>MF Portfolio vs Nifty 50 — Last 30 Days</h3>
+        </div>
+        <p id="mf-perf-status" style="font-size: 0.8rem; color: var(--text-secondary); margin: -0.25rem 0 0.75rem;">Loading last 30 days…</p>
+        <div class="chart-container" style="height: 320px;">
+          <canvas id="mf-perf-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="dashboard-grid">
+        <!-- MF Category Allocation Stacked Bar -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Mutual Fund Category Allocation Over Time</h3>
+          </div>
+          <div class="chart-container" style="height: 420px;">
+            <canvas id="mf-category-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Mutual Fund Table (click any row to expand history inline) -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Current Mutual Fund Holdings</h3>
+            <div class="table-header-controls">
+              <input type="text" id="mf-search" class="search-input" placeholder="Search mutual fund scheme..." oninput="filterMfsTable()">
+              <select id="mf-type-filter" class="select-filter" onchange="filterMfsTable()">
+                <option value="ALL">All Categories</option>
+                <!-- Dynamically populated -->
+              </select>
+            </div>
+          </div>
+          <div class="table-wrapper" id="mfs-table-wrapper">
+            <table id="mfs-table">
+              <thead>
+                <tr>
+                  <th onclick="sortMfs(0)">Scheme Name</th>
+                  <th onclick="sortMfs(1)">Category</th>
+                  <th onclick="sortMfs(2)" style="text-align: right;">Quantity</th>
+                  <th onclick="sortMfs(3)" style="text-align: right;">Current NAV (₹)</th>
+                  <th onclick="sortMfs(4)" style="text-align: right;">Purchase NAV (₹)</th>
+                  <th onclick="sortMfs(5)" style="text-align: right;">Invested (₹)</th>
+                  <th onclick="sortMfs(6)" style="text-align: right;">Valuation (₹)</th>
+                  <th onclick="sortMfs(7)" style="text-align: right;">P&L (₹)</th>
+                  <th onclick="sortMfs(8)" style="text-align: right;">Gain %</th>
+                  <th onclick="sortMfs(9)" style="text-align: right;" title="Money-weighted annualized return from this holding's contribution history">XIRR</th>
+                  <th onclick="sortMfs(10)" style="text-align: right;" title="The date this NAV is for (not the refresh time)">NAV Date</th>
+                </tr>
+              </thead>
+              <tbody id="mfs-table-body">
+                <!-- Dynamically populated -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== FIXED INCOME TAB ==================== -->
+    <div id="fixed-income-tab" class="tab-content">
+      <!-- Under-Construction Real Estate & Home Loan Suite (v16) -->
+      <section id="home-loan-panel" class="chart-card" style="margin-bottom: 2rem; border-left: 4px solid #0ea5e9;">
+        <div class="chart-header">
+          <div>
+            <h3>🏡 Under-Construction Real Estate & Home Loan Suite</h3>
+            <p class="section-subtitle">Tracking Monthly Property Asset & Home Loan Liability</p>
+          </div>
+          <div class="header-badges">
+            <span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #0ea5e9;">Under Construction</span>
+            <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981;">Matched Asset-Liability Model</span>
+          </div>
+        </div>
+        <!-- 4-Card Headline KPI Grid -->
+        <div class="tab-kpi-bar" style="margin: 1.25rem 0;">
+          <div class="tab-kpi-card" style="--card-accent: #0ea5e9;">
+            <div class="tab-kpi-label">Gross Property Asset</div>
+            <div class="tab-kpi-value" id="re-prop-val">₹1.31 Cr</div>
+            <div class="tab-kpi-sub" id="re-prop-sub" class="trend-up">₹130.64 L Total Value</div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #f43f5e;">
+            <div class="tab-kpi-label">Home Loan Outstanding</div>
+            <div class="tab-kpi-value" id="loan-home-val">-₹1.19 Cr</div>
+            <div class="tab-kpi-sub" id="loan-home-sub" class="trend-down">-₹119.00 L Net Liability</div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #10b981;">
+            <div class="tab-kpi-label">Net Property Equity</div>
+            <div class="tab-kpi-value" id="re-equity-val">+₹11.64 L</div>
+            <div class="tab-kpi-sub" id="re-equity-sub" class="trend-up">Principal Equity Built</div>
+          </div>
+        </div>
+
+        <!-- Timeline Chart Card -->
+        <div style="margin-top: 1.5rem; margin-bottom: 2rem;">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📈 Monthly Property Asset vs. Home Loan Timeline</h4>
+            <div class="chart-legend-inline">
+              <span class="legend-item"><span class="legend-dot" style="background:#0ea5e9;"></span>Gross Disbursed</span>
+              <span class="legend-item"><span class="legend-dot" style="background:#f43f5e;"></span>Loan Outstanding</span>
+              <span class="legend-item"><span class="legend-dot" style="background:#10b981;"></span>Net Equity Built</span>
+            </div>
+          </div>
+          <div style="position: relative; height: 320px; width: 100%;">
+            <canvas id="home-loan-timeline-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Monthly Servicing Statement Table -->
+        <div>
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📋 Monthly Property Asset & Home Loan Tracking</h4>
+            <span class="table-count-badge">Asset-Liability Schedule</span>
+          </div>
+          <div class="table-wrapper">
+            <table id="home-loan-table" class="data-table">
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th class="text-right">Gross Property Asset</th>
+                  <th class="text-right">Total Disbursed Bank</th>
+                  <th class="text-right">Total Disbursed Self</th>
+                  <th class="text-right">Total Repayment Self</th>
+                  <th class="text-right">Home Loan Liability</th>
+                  <th class="text-right">Net Equity</th>
+                  <th class="text-right">Interest Paid</th>
+                </tr>
+              </thead>
+              <tbody id="home-loan-table-body">
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- KPI bars -->
+      <div class="tab-kpi-bar" style="margin-bottom: 1.25rem;">
+        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+          <div class="tab-kpi-label">PF (Current)</div>
+          <div class="tab-kpi-value" id="fi-pf-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="fi-pf-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #ec4899;">
+          <div class="tab-kpi-label">PPF (Current)</div>
+          <div class="tab-kpi-value" id="fi-ppf-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="fi-ppf-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
+          <div class="tab-kpi-label">Bonds (Current)</div>
+          <div class="tab-kpi-value" id="fi-bonds-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="fi-bonds-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+          <div class="tab-kpi-label">🥇 Gold (Current)</div>
+          <div class="tab-kpi-value" id="fi-gold-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="fi-gold-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+      </div>
+      <div class="tab-kpi-bar" style="margin-bottom: 2rem;">
+        <div class="tab-kpi-card" style="--card-accent: #3b82f6;">
+          <div class="tab-kpi-label">NPS E (Equity)</div>
+          <div class="tab-kpi-value" id="nps-e-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="nps-e-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #10b981;">
+          <div class="tab-kpi-label">NPS C (Debt)</div>
+          <div class="tab-kpi-value" id="nps-c-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="nps-c-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+          <div class="tab-kpi-label">NPS G (Debt)</div>
+          <div class="tab-kpi-value" id="nps-g-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="nps-g-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+        <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
+          <div class="tab-kpi-label">Total NPS</div>
+          <div class="tab-kpi-value" id="nps-total-value"></div>
+          <div class="tab-kpi-sub">This Month: <span id="nps-total-gain" class="trend-up">+0.00 L</span></div>
+        </div>
+      </div>
+
+      <!-- ══ All charts together, before any tables ══ -->
+      <div class="dashboard-grid">
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>Provident Fund (PF) Growth Over Time</h3></div>
+          <div class="chart-container"><canvas id="pf-growth-chart"></canvas></div>
+        </div>
+
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>Public Provident Fund (PPF) Growth Over Time</h3></div>
+          <div class="chart-container"><canvas id="ppf-growth-chart"></canvas></div>
+        </div>
+
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>🥇 Gold — Valuation vs Invested</h3>
+            <span id="gold-total-badge" style="font-size:0.85rem;color:var(--text-secondary);"></span>
+          </div>
+          <div class="chart-container"><canvas id="gold-value-chart"></canvas></div>
+        </div>
+
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>NPS Component Growth Over Time</h3></div>
+          <div class="chart-container"><canvas id="nps-growth-chart"></canvas></div>
+        </div>
+
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>NPS Valuation vs Cumulative Investment</h3></div>
+          <div class="chart-container" style="height: 320px;"><canvas id="nps-vs-chart"></canvas></div>
+        </div>
+      </div>
+
+      <!-- ══ All tables below the charts ══ -->
+      <div class="dashboard-grid">
+        <!-- Fixed Income Summary Table -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>Fixed Income Summary</h3></div>
+          <div class="table-wrapper">
+            <table id="fixed-income-table">
+              <thead>
+                <tr>
+                  <th>Instrument</th>
+                  <th style="text-align: right;">Current Value (₹ L)</th>
+                  <th style="text-align: right;">This Month Change (₹ L)</th>
+                  <th style="text-align: right;">This Month Change %</th>
+                  <th style="text-align: right;">Total Invested (₹ L)</th>
+                  <th style="text-align: right;">Total Returns (₹ L)</th>
+                </tr>
+              </thead>
+              <tbody id="fixed-income-body"></tbody>
+            </table>
+          </div>
+          <div id="fixed-income-month-change" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
+        </div>
+
+        <!-- Gold Holdings -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Gold Holdings <span style="font-weight:400;font-size:0.75rem;color:var(--text-muted);">SGB tranches &amp; gold ETFs (tradeable gold)</span></h3>
+          </div>
+          <div class="table-wrapper">
+            <table class="modern-table" id="gold-holdings-table">
+              <thead>
+                <tr><th>Instrument</th><th style="text-align:right">Qty</th><th style="text-align:right">Invested</th><th style="text-align:right">Current Value</th><th style="text-align:right">P&amp;L</th><th style="text-align:right">Gain %</th></tr>
+              </thead>
+              <tbody id="gold-holdings-body"></tbody>
+            </table>
+          </div>
+          <div id="gold-month-change" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
+        </div>
+
+        <!-- NPS Investment Summary -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header"><h3>NPS Investment Summary</h3></div>
+          <div class="nps-summary" id="nps-summary"></div>
+        </div>
+
+        <p class="manage-hint" style="grid-column: 1 / -1;">Looking for balance update history (PF, PPF, Bonds, NPS, Cash, Crypto)? It's in <strong>Periodic Performance → Transaction Log</strong>, which also covers every stock/MF trade and monthly return in one filterable, editable place.</p>
+      </div>
+    </div>
+
+    <!-- ==================== NPS TAB ==================== -->
+    <div id="monthly-tab" class="tab-content">
+
+      <!-- ── Periodic Performance Analytics ── -->
+      <div class="chart-card full-width-card">
+        <div class="chart-header">
+          <h3>📊 Periodic Performance</h3>
+          <div class="seg-filter">
+            <div class="seg-thumb"></div>
+            <button class="periodic-gran-btn subtab-btn" data-gran="M" onclick="renderPeriodicPerformance('M')">Monthly</button>
+            <button class="periodic-gran-btn subtab-btn active" data-gran="Q" onclick="renderPeriodicPerformance('Q')">Quarterly</button>
+            <button class="periodic-gran-btn subtab-btn" data-gran="H" onclick="renderPeriodicPerformance('H')">Half-Yearly</button>
+            <button class="periodic-gran-btn subtab-btn" data-gran="Y" onclick="renderPeriodicPerformance('Y')">Yearly</button>
+            <button class="periodic-gran-btn subtab-btn" data-gran="MAT" onclick="renderPeriodicPerformance('MAT')">MAT (12M)</button>
+          </div>
+        </div>
+        <!-- Comparison tables — one per comparison pair -->
+        <div id="periodic-comparisons" class="periodic-comparisons-row"></div>
+        <!-- Bar chart -->
+        <div class="chart-container" style="height:260px;margin-top:1.25rem;">
+          <canvas id="periodic-perf-chart"></canvas>
+        </div>
+        <div style="font-size:0.72rem;color:var(--text-muted);margin-top:0.5rem;padding:0 0.25rem">
+          * Partial period — current period may not be complete. pp = percentage points difference.
+          Market Return = NW Change − New Investment (pure price appreciation / depreciation).
+        </div>
+      </div>
+
+      <!-- Monthly Performance Heatmap Filter Bar (Top) -->
+      <div class="chart-card full-width-card heatmap-filter-card">
+        <div class="chart-header">
+          <h3>📅 Select Period — Click heatmap cells to filter</h3>
+          <div class="time-filters">
+            <button class="heatmap-clear-btn" onclick="clearHeatmapSelection()">Clear Selection</button>
+            <button class="heatmap-select-all-btn" onclick="selectAllHeatmap()">All Time</button>
+          </div>
+        </div>
+        <div class="heatmap-container" id="monthly-heatmap">
+          <!-- Dynamically populated -->
+        </div>
+        <div class="heatmap-selection-info" id="heatmap-selection-info">
+          <span>No period selected — showing all data</span>
+        </div>
+      </div>
+
+      <div class="dashboard-grid">
+        <!-- Monthly Summary Cards -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Portfolio Changes</h3>
+          </div>
+          <div class="monthly-summary-grid" id="monthly-summary-cards">
+            <!-- Dynamically populated -->
+          </div>
+        </div>
+
+        <!-- Top Winners & Losers — toggle between % return and absolute ₹ -->
+        <div class="chart-card full-width-card movers-section">
+          <div class="chart-header">
+            <h3>Top Stock Movers <span id="movers-period-label" class="movers-mode-label"></span></h3>
+            <div class="seg-filter">
+              <div class="seg-thumb"></div>
+              <button id="movers-mode-pct" class="subtab-btn active" onclick="switchMoversMode('pct', this)">By % Return</button>
+              <button id="movers-mode-abs" class="subtab-btn" onclick="switchMoversMode('abs', this)">By Absolute ₹</button>
+            </div>
+          </div>
+          <div class="movers-grid-wrapper movers-inner-grid">
+            <div>
+              <h4 id="movers-winners-heading" class="movers-subheading">Top Winners</h4>
+              <div class="monthly-movers-list" id="monthly-gainers-list"></div>
+            </div>
+            <div>
+              <h4 id="movers-losers-heading" class="movers-subheading">Top Losers</h4>
+              <div class="monthly-movers-list" id="monthly-losers-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Trading Activity Log -->
+        <div class="chart-card full-width-card">
+          <div class="chart-header">
+            <h3>Transaction Log</h3>
+            <div class="table-header-controls">
+              <select id="trading-type-filter" class="select-filter" onchange="setTradingFilter()">
+                <option value="ALL">All Types</option>
+                <option value="BUY">Buy</option>
+                <option value="SELL">Sell</option>
+                <option value="CONTRIBUTION">Contribution</option>
+                <option value="WITHDRAWAL">Withdrawal</option>
+                <option value="RETURN">Monthly Return</option>
+              </select>
+              <select id="trading-cat-filter" class="select-filter" onchange="setTradingFilter()">
+                <option value="ALL">All Categories</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrapper scroll-capped">
+            <table id="trading-activity-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Instrument</th>
+                  <th>Type</th>
+                  <th style="text-align: right;">Quantity</th>
+                  <th style="text-align: right;">Price (₹)</th>
+                  <th style="text-align: right;">Total (₹)</th>
+                  <th>Category</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="trading-activity-body">
+                <!-- Dynamically populated -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Update Log Tab -->
+    <!-- ==================== X-RAY TAB ==================== -->
+    <!-- ==================== X-RAY TAB ==================== -->
+    <div id="xray-tab" class="tab-content">
+      <div class="chart-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
+        <div>
+          <h3 style="margin:0; font-size:1.3rem;">Institutional Portfolio X-Ray & Quarterly Rebalance Suite</h3>
+          <p style="color:var(--text-secondary); margin:0.3rem 0 0; font-size:0.9rem;">
+            Look-through underlying stock overlap, Morningstar 9-Box style matrix, TER cost friction, and quarterly actionable guidance.
+          </p>
+        </div>
+        <div style="display:flex; gap:0.75rem;">
+          <button class="upload-btn" onclick="runXRayAnalysis()" style="background:var(--accent-gradient); color:#fff; border:none; padding:0.6rem 1.25rem; border-radius:10px; font-weight:600; cursor:pointer; box-shadow:0 4px 14px rgba(99,102,241,0.25);">
+            🔍 Re-Run X-Ray Analytics
+          </button>
+        </div>
+      </div>
+
+      <!-- X-Ray Top KPI Strip -->
+      <section class="kpi-slim-bar" style="margin-bottom:1.5rem;">
+        <div class="kpi-slim-card" style="--card-accent: #6366f1;">
+          <div class="kpi-slim-icon">💼</div>
+          <div class="kpi-slim-body">
+            <div class="kpi-slim-label">X-Ray Total Analyzed</div>
+            <div class="kpi-slim-value" id="xray-kpi-total-val">—</div>
+            <div class="kpi-slim-sub">Equity: <span id="xray-kpi-equity-val" class="kpi-slim-pct">—</span></div>
+          </div>
+        </div>
+        <div class="kpi-slim-card" style="--card-accent: #ef4444;">
+          <div class="kpi-slim-icon">🏷️</div>
+          <div class="kpi-slim-body">
+            <div class="kpi-slim-label">Weighted TER & Friction</div>
+            <div class="kpi-slim-value" id="xray-kpi-ter">—</div>
+            <div class="kpi-slim-sub">Leakage: <span id="xray-kpi-leakage" class="kpi-slim-pct" style="color:#ef4444;">—</span> / yr</div>
+          </div>
+        </div>
+        <div class="kpi-slim-card" style="--card-accent: #10b981;">
+          <div class="kpi-slim-icon">🚀</div>
+          <div class="kpi-slim-body">
+            <div class="kpi-slim-label">XIRR Alpha Tracking</div>
+            <div class="kpi-slim-value" id="xray-kpi-stock-xirr">—</div>
+            <div class="kpi-slim-sub">vs MF XIRR: <span id="xray-kpi-mf-xirr" class="kpi-slim-pct">—</span></div>
+          </div>
+        </div>
+        <div class="kpi-slim-card" style="--card-accent: #f59e0b;">
+          <div class="kpi-slim-icon">🌐</div>
+          <div class="kpi-slim-body">
+            <div class="kpi-slim-label">Asset Class Spread</div>
+            <div class="kpi-slim-value" id="xray-kpi-asset-class-val">—</div>
+            <div class="kpi-slim-sub" id="xray-kpi-asset-class-sub">Checking multi-asset split...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 1: Morningstar 9-Box Style Matrix & Sector Breakdown -->
+      <div class="dashboard-grid" style="margin-bottom:1.5rem;">
+        <!-- 9-Box Matrix Card -->
+        <div class="chart-card" style="display:flex; flex-direction:column;">
+          <div class="chart-header" style="margin-bottom:0.75rem;">
+            <h3>Morningstar 9-Box Style Matrix</h3>
+            <span style="font-size:0.75rem; color:var(--text-secondary);">Market Cap x Valuation Style</span>
+          </div>
+          <div id="xray-style-box-container" style="flex:1; display:flex; flex-direction:column; justify-content:center;">
+            <!-- 9-Box Table injected by app.js -->
+          </div>
+          <div id="xray-style-drilldown-container" class="xray-drilldown-container" style="display:none;"></div>
+          <div id="xray-style-box-insights" style="margin-top:1rem; padding-top:0.85rem; border-top:1px dashed var(--card-border);">
+            <!-- Style Matrix Insights & Actionable Implications injected by app.js -->
+          </div>
+        </div>
+
+        <!-- True Look-Through Sector Chart -->
+        <div class="chart-card" style="display:flex; flex-direction:column;">
+          <div class="chart-header">
+            <h3>Look-Through Sector Exposure</h3>
+            <span style="font-size:0.75rem; color:var(--text-secondary);">Combined Direct + Mutual Fund Underlying</span>
+          </div>
+          <div class="chart-container" style="height:310px; position:relative;">
+            <canvas id="xray-sector-chart"></canvas>
+          </div>
+          <div style="margin-top:1.25rem; border-top:1px dashed var(--card-border); padding-top:1rem;">
+            <div style="font-size:0.8rem; font-weight:600; color:#f3f4f6; margin-bottom:0.6rem; display:flex; justify-content:space-between; align-items:center;">
+              <span>Sector Breakdown Summary</span>
+              <span style="font-size:0.7rem; color:#9ca3af; font-weight:normal;">Top look-through weights</span>
+            </div>
+            <div class="table-wrapper" style="overflow-x:auto; max-height:220px;">
+              <table class="data-table" style="width:100%; border-collapse:separate; border-spacing:0; font-size:0.8rem;">
+                <thead>
+                  <tr style="border-bottom:1px solid var(--card-border); color:#9ca3af;">
+                    <th style="padding:0.45rem 0.5rem; font-weight:600;">Sector</th>
+                    <th style="padding:0.45rem 0.5rem; text-align:right; font-weight:600;">Value (₹)</th>
+                    <th style="padding:0.45rem 0.5rem; text-align:right; font-weight:600;">Share %</th>
+                  </tr>
+                </thead>
+                <tbody id="xray-sector-summary-body">
+                  <!-- Dynamically populated by app.js -->
+                </tbody>
+              </table>
+            </div>
+            <div id="xray-sector-summary-drilldown" class="xray-drilldown-container" style="display:none;"></div>
+          </div>
+        </div>
+      </div>
+
+
+      <!-- Row 2: Look-Through Stock Overlap & Multi-Asset Allocation Table -->
+      <div class="chart-card full-width-card" style="margin-bottom:1.5rem;">
+        <div class="chart-header" style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <h3>Look-Through Underlying Stock Overlap & Concentration Table</h3>
+            <span style="font-size:0.8rem; color:var(--text-secondary);">Revealing true single-company exposure by combining direct stocks with mutual fund underlying holdings</span>
+          </div>
+          <span class="badge" style="background:rgba(99,102,241,0.15); color:#6366f1; padding:0.3rem 0.75rem; border-radius:20px; font-size:0.75rem; font-weight:600;">Top 10 Blended</span>
+        </div>
+        
+        <div class="table-wrapper" style="overflow-x:auto; margin-top:1rem;">
+          <table class="data-table" id="xray-blended-table" style="width:100%; border-collapse:separate; border-spacing:0; text-align:left;">
+            <thead>
+              <tr style="border-bottom:2px solid var(--card-border); color:var(--text-secondary); font-size:0.85rem;">
+                <th style="padding:0.75rem 1rem;">Company / Underlying Stock</th>
+                <th style="padding:0.75rem 1rem; text-align:right;">Direct Holding (₹)</th>
+                <th style="padding:0.75rem 1rem; text-align:right;">MF Look-Through (₹)</th>
+                <th style="padding:0.75rem 1rem; text-align:right;">Combined Exposure (₹)</th>
+                <th style="padding:0.75rem 1rem; text-align:right;">% of Portfolio</th>
+                <th style="padding:0.75rem 1rem; text-align:center;">Concentration Status</th>
+              </tr>
+            </thead>
+            <tbody id="xray-blended-table-body">
+              <!-- Injected by app.js -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Multi-Asset Class Rebalancing Strip -->
+        <div style="margin-top:2rem; border-top:1px solid var(--card-border); padding-top:1.5rem;">
+          <div class="chart-header" style="margin-bottom:1rem;">
+            <h3>🌐 Institutional Multi-Asset Rebalancing Matrix (Equity vs Gold vs Debt vs REITs)</h3>
+            <span style="font-size:0.8rem; color:var(--text-secondary);">Holistic asset class allocation tracking against institutional target models</span>
+          </div>
+          <div class="table-wrapper" style="overflow-x:auto;">
+            <table class="data-table" id="xray-asset-class-table" style="width:100%; border-collapse:separate; border-spacing:0; font-size:0.85rem;">
+              <thead>
+                <tr style="border-bottom:2px solid var(--card-border); color:var(--text-secondary);">
+                  <th style="padding:0.6rem 0.75rem;">Asset Class</th>
+                  <th style="padding:0.6rem 0.75rem; text-align:right;">Current Value (₹)</th>
+                  <th style="padding:0.6rem 0.75rem; text-align:right;">Actual %</th>
+                  <th style="padding:0.6rem 0.75rem; text-align:right;">Target %</th>
+                  <th style="padding:0.6rem 0.75rem; text-align:center;">Status</th>
+                  <th style="padding:0.6rem 0.75rem; text-align:right;">Rebalance Delta (₹)</th>
+                </tr>
+              </thead>
+              <tbody id="xray-asset-class-table-body">
+                <!-- Injected by app.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 3: Market Cap Spread & Sector Heatmap vs Benchmarks -->
+      <div class="dashboard-grid xray-row-3" style="margin-bottom:1.5rem;">
+        <!-- Cap Spread Chart -->
+        <div class="chart-card" style="display:flex; flex-direction:column;">
+          <div class="chart-header">
+            <h3>Market Cap & Geography Spread</h3>
+            <span style="font-size:0.75rem; color:var(--text-secondary);">Large Cap / Mid / Small / US & Multi</span>
+          </div>
+          <div class="chart-container" style="height:310px; position:relative;">
+            <canvas id="xray-cap-chart"></canvas>
+          </div>
+          <div style="margin-top:1.25rem; border-top:1px dashed var(--card-border); padding-top:1rem;">
+            <div style="font-size:0.8rem; font-weight:600; color:#f3f4f6; margin-bottom:0.6rem; display:flex; justify-content:space-between; align-items:center;">
+              <span>Cap &amp; Geography Breakdown</span>
+              <span style="font-size:0.7rem; color:#9ca3af; font-weight:normal;">Allocation summary</span>
+            </div>
+            <div class="table-wrapper" style="overflow-x:auto;">
+              <table class="data-table" style="width:100%; border-collapse:separate; border-spacing:0; font-size:0.8rem;">
+                <thead>
+                  <tr style="border-bottom:1px solid var(--card-border); color:#9ca3af;">
+                    <th style="padding:0.45rem 0.5rem; font-weight:600;">Segment</th>
+                    <th style="padding:0.45rem 0.5rem; text-align:right; font-weight:600;">Value (₹)</th>
+                    <th style="padding:0.45rem 0.5rem; text-align:right; font-weight:600;">Share %</th>
+                  </tr>
+                </thead>
+                <tbody id="xray-cap-summary-body">
+                  <!-- Dynamically populated by app.js -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sector Target Benchmarking Table -->
+        <div class="chart-card" style="display:flex; flex-direction:column;">
+          <div class="chart-header">
+            <h3>Sector Target Intelligence Table</h3>
+            <span style="font-size:0.75rem; color:var(--text-secondary);">Actual % vs Institutional Benchmark %</span>
+          </div>
+          <div class="table-wrapper" style="overflow-x:auto; flex:1; margin-top:0.5rem;">
+            <table class="data-table" id="xray-sector-table" style="width:100%; border-collapse:separate; border-spacing:0; font-size:0.85rem;">
+              <thead>
+                <tr style="border-bottom:2px solid var(--card-border); color:var(--text-secondary);">
+                  <th style="padding:0.6rem 0.5rem;">Sector</th>
+                  <th style="padding:0.6rem 0.5rem; text-align:right;">Actual %</th>
+                  <th style="padding:0.6rem 0.5rem; text-align:right;">Target %</th>
+                  <th style="padding:0.6rem 0.5rem; text-align:center;">Status</th>
+                  <th style="padding:0.6rem 0.5rem; text-align:right;">Rebalance Delta</th>
+                </tr>
+              </thead>
+              <tbody id="xray-sector-table-body">
+                <!-- Injected by app.js -->
+              </tbody>
+            </table>
+          </div>
+          <div id="xray-sector-table-drilldown" class="xray-drilldown-container" style="display:none;"></div>
+        </div>
+      </div>
+
+      <!-- Row 4: Actionable Quarterly Correction Guidance & Rebalance Plan -->
+      <div class="chart-card full-width-card">
+        <div class="chart-header" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--card-border); padding-bottom:0.75rem; margin-bottom:1.25rem;">
+          <div>
+            <h3 style="display:flex; align-items:center; gap:0.5rem;">
+              <span>🎯 Quarterly Rebalance & Correction Action Plan</span>
+            </h3>
+            <span style="font-size:0.8rem; color:var(--text-secondary);">
+              Data-backed quarter-level correction scorecard • Timestamped: <strong id="xray-action-timestamp" style="color:var(--text-primary);">—</strong>
+            </span>
+          </div>
+          <span class="badge" style="background:rgba(16,185,129,0.15); color:#10b981; padding:0.35rem 0.8rem; border-radius:20px; font-size:0.75rem; font-weight:700;">
+            Q3 FY27 TARGETS
+          </span>
+        </div>
+
+        <div class="action-plan-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:1.25rem;">
+          <!-- 1. Trim Section -->
+          <div class="action-column" style="background:var(--card-bg-elevated, rgba(255,255,255,0.03)); border:1px solid var(--card-border); border-radius:12px; padding:1.25rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:1rem; color:#ef4444; font-weight:700; font-size:1rem;">
+              <span>✂️</span>
+              <span>1. Trim & De-Risk</span>
+            </div>
+            <div id="xray-trim-actions" style="display:flex; flex-direction:column; gap:0.75rem;">
+              <!-- Injected by app.js -->
+            </div>
+          </div>
+
+          <!-- 2. Multi-Asset Hedge Section -->
+          <div class="action-column" style="background:var(--card-bg-elevated, rgba(255,255,255,0.03)); border:1px solid var(--card-border); border-radius:12px; padding:1.25rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:1rem; color:#f59e0b; font-weight:700; font-size:1rem;">
+              <span>🛡️</span>
+              <span>2. Debt / Gold Hedge</span>
+            </div>
+            <div id="xray-multi-asset-actions" style="display:flex; flex-direction:column; gap:0.75rem;">
+              <!-- Injected by app.js -->
+            </div>
+          </div>
+
+          <!-- 3. Deploy Section -->
+          <div class="action-column" style="background:var(--card-bg-elevated, rgba(255,255,255,0.03)); border:1px solid var(--card-border); border-radius:12px; padding:1.25rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:1rem; color:#10b981; font-weight:700; font-size:1rem;">
+              <span>🎯</span>
+              <span>3. Deploy SIPs / Inflows</span>
+            </div>
+            <div id="xray-deploy-actions" style="display:flex; flex-direction:column; gap:0.75rem;">
+              <!-- Injected by app.js -->
+            </div>
+          </div>
+
+          <!-- 4. Stock Exits & Alpha Insights -->
+          <div class="action-column" style="background:var(--card-bg-elevated, rgba(255,255,255,0.03)); border:1px solid var(--card-border); border-radius:12px; padding:1.25rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:1rem; color:#6366f1; font-weight:700; font-size:1rem;">
+              <span>🚪</span>
+              <span>4. Exits & Alpha Tracker</span>
+            </div>
+            <div id="xray-stock-exit-actions" style="display:flex; flex-direction:column; gap:0.75rem;">
+              <!-- Injected by app.js -->
+            </div>
+          </div>
+        </div>
+
+        <!-- 9. Tabular Actionable Recommendations & Monitoring Register -->
+        <div class="xray-card" style="margin-top:2rem;">
+          <div class="xray-card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+            <div>
+              <h3 style="margin:0; font-size:1.15rem; color:#f3f4f6;">📋 Actionable Recommendations &amp; Monitoring Register</h3>
+              <p style="margin:0.25rem 0 0; font-size:0.82rem; color:#9ca3af;">Linked tabular view of all portfolio recommendations, rebalance targets, and quarterly execution guidance</p>
+            </div>
+            <span class="xray-badge" style="background:rgba(59,130,246,0.15); color:#3b82f6; border:1px solid rgba(59,130,246,0.3); padding:0.35rem 0.8rem; border-radius:20px; font-weight:600; font-size:0.78rem;">
+              Quarterly Monitoring Scorecard
+            </span>
+          </div>
+          <div class="table-wrapper" style="overflow-x:auto; margin-top:1.25rem;">
+            <table class="modern-table" id="xray-recommendations-table" style="width:100%; border-collapse:separate; border-spacing:0; text-align:left;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--card-border); color:#9ca3af; font-size:0.75rem; text-transform:uppercase; letter-spacing:0.5px;">
+                  <th style="padding:0.75rem 0.5rem;">Strategic Category</th>
+                  <th style="padding:0.75rem 0.5rem;">Target Asset / Holdings</th>
+                  <th style="padding:0.75rem 0.5rem;">Current Allocation</th>
+                  <th style="padding:0.75rem 0.5rem;">Recommended Action</th>
+                  <th style="padding:0.75rem 0.5rem; text-align:right;">Rebalance Delta (₹)</th>
+                  <th style="padding:0.75rem 0.5rem;">Quarterly Monitoring Guidance</th>
+                </tr>
+              </thead>
+              <tbody id="xray-recommendations-table-body">
+                <!-- Injected dynamically by app.js -->
+              </tbody>
+            </table>
+          </div>
+          <div id="xray-recommendations-drilldown" class="xray-drilldown-container" style="display:none;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════════ MANAGE PORTFOLIO TAB ════════════════════ -->
+    <div id="manage-tab" class="tab-content">
+      <div class="manage-grid">
+
+        <!-- Add Transaction (stocks / MFs) -->
+        <div class="chart-card manage-card">
+          <div class="chart-header"><h3>➕ Add Transaction</h3></div>
+          <p class="manage-hint">Add transactions for existing holdings or introduce new mutual funds &amp; stocks to your portfolio.</p>
+          
+          <!-- Mode Toggle: Existing Holding vs New Scrip -->
+          <div class="manage-mode-toggle" role="radiogroup" aria-label="Transaction Target">
+            <button type="button" class="manage-mode-btn active" id="txn-mode-existing" onclick="setTxnMode('existing')">💼 Existing Holding</button>
+            <button type="button" class="manage-mode-btn" id="txn-mode-new" onclick="setTxnMode('new')">✨ New Scrip / Instrument</button>
+          </div>
+          <input type="hidden" id="txn-mode" value="existing">
+
+          <form id="txn-form" class="manage-form" onsubmit="return handleTxnSubmit(event)">
+            <input type="hidden" id="txn-edit-id" value="">
+            
+            <div class="manage-row">
+              <label>Asset class
+                <select id="txn-assetClass" onchange="onTxnAssetClassChange()">
+                  <option value="stock">Stock</option>
+                  <option value="mf">Mutual Fund</option>
+                </select>
+              </label>
+              <label id="txn-type-label">Type
+                <select id="txn-type" onchange="onTxnTypeChange()">
+                  <option value="buy">Buy</option>
+                  <option value="sell">Sell</option>
+                  <option value="split">Stock Split</option>
+                  <option value="bonus">Bonus Issue</option>
+                </select>
+              </label>
+            </div>
+
+            <p id="txn-corporate-hint" class="manage-hint" style="display:none;margin:0.25rem 0 0.5rem;">
+              Enter the <strong>additional shares</strong> received (e.g. for a 1:1 bonus on 100 shares, enter 100). Price = 0, Amount = 0.
+            </p>
+            <label id="txn-exit-wrap" class="manage-checkbox" style="display:none;">
+              <input type="checkbox" id="txn-exit-all" onchange="onTxnExitAllChange()">
+              Exit full position (sell entire holding — quantity is filled in automatically)
+            </label>
+
+            <!-- Branch A: Existing Holding Instrument Selection -->
+            <div id="txn-existing-wrap">
+              <div class="manage-row">
+                <label>Instrument
+                  <input id="txn-instrument" list="txn-instrument-list" autocomplete="off" placeholder="e.g. SIEMENS" oninput="onTxnInstrumentChange()">
+                  <datalist id="txn-instrument-list"></datalist>
+                </label>
+                <label id="txn-category-wrap" style="display:none;">MF category (auto)
+                  <input id="txn-category" readonly placeholder="derived from scheme" style="opacity:0.7;cursor:not-allowed;">
+                </label>
+              </div>
+            </div>
+
+            <!-- Branch B1: New Mutual Fund Search & Category Setup -->
+            <div id="txn-new-mf-wrap" style="display:none;">
+              <div class="manage-search-wrap">
+                <label>Search Mutual Fund Scheme (via mfapi.in)
+                  <div class="manage-input-with-btn">
+                    <input id="txn-mf-search" autocomplete="off" placeholder="Type scheme name (e.g. Nippon Small Cap, Parag Parikh, UTI Nifty 50...)" oninput="onMfSearchInput(event)">
+                    <button type="button" class="ghost-btn fetch-price-btn" onclick="triggerMfSearch()" title="Search mfapi.in">🔍 Search</button>
+                  </div>
+                </label>
+                <div id="txn-mf-search-results" class="mf-search-dropdown" style="display:none;"></div>
+              </div>
+              <div id="txn-mf-selected-card" style="display:none; margin-top:0.4rem;"></div>
+              <div class="manage-row" style="margin-top:0.5rem;">
+                <label>MF Category
+                  <select id="txn-new-mf-category" onchange="onNewMfCategoryChange()">
+                    <option value="Equity: Flexi Cap">Equity: Flexi Cap</option>
+                    <option value="Equity: Large Cap">Equity: Large Cap</option>
+                    <option value="Equity: Mid Cap">Equity: Mid Cap</option>
+                    <option value="Equity: Small Cap">Equity: Small Cap</option>
+                    <option value="Equity: Large &amp; Mid Cap">Equity: Large &amp; Mid Cap</option>
+                    <option value="Equity: Multi Cap">Equity: Multi Cap</option>
+                    <option value="Equity: Focused">Equity: Focused</option>
+                    <option value="Equity: ELSS (Tax Saving)">Equity: ELSS (Tax Saving)</option>
+                    <option value="Equity: Index Funds">Equity: Index Funds</option>
+                    <option value="Equity: Sectoral/Thematic">Equity: Sectoral/Thematic</option>
+                    <option value="Equity: International / FoF">Equity: International / FoF</option>
+                    <option value="Debt: Liquid">Debt: Liquid</option>
+                    <option value="Debt: Overnight">Debt: Overnight</option>
+                    <option value="Debt: Short Duration">Debt: Short Duration</option>
+                    <option value="Debt: Corporate Bond">Debt: Corporate Bond</option>
+                    <option value="Debt: Banking &amp; PSU">Debt: Banking &amp; PSU</option>
+                    <option value="Hybrid: Aggressive / Balanced">Hybrid: Aggressive / Balanced</option>
+                    <option value="Hybrid: Arbitrage">Hybrid: Arbitrage</option>
+                    <option value="Hybrid: Multi Asset">Hybrid: Multi Asset</option>
+                    <option value="Gold / Commodity">Gold / Commodity</option>
+                    <option value="Other">Other</option>
+                    <option value="__custom__">✏️ Custom Category...</option>
+                  </select>
+                </label>
+                <label id="txn-new-mf-custom-category-wrap" style="display:none;">Custom Category Name
+                  <input id="txn-new-mf-custom-category" placeholder="e.g. Equity: Thematic EV">
+                </label>
+              </div>
+            </div>
+
+            <!-- Branch B2: New Stock Ticker, Sector & Market Cap Setup -->
+            <div id="txn-new-stock-wrap" style="display:none;">
+              <div class="manage-row">
+                <label>NSE Ticker Symbol
+                  <div class="manage-input-with-btn">
+                    <input id="txn-new-stock-ticker" autocomplete="off" placeholder="e.g. ZOMATO, SWIGGY, HAL" style="text-transform:uppercase;" oninput="onNewStockTickerInput(event)">
+                    <button type="button" class="ghost-btn fetch-price-btn" id="txn-verify-stock-btn" onclick="verifyNewStockTicker()" title="Verify ticker and fetch live price from Yahoo Finance">⟳ Verify / Price</button>
+                  </div>
+                </label>
+              </div>
+              <div class="manage-row" style="margin-top:0.4rem;">
+                <label>Sector
+                  <select id="txn-new-stock-sector" onchange="onNewStockSectorChange()">
+                    <option value="IT &amp; Software Services">IT &amp; Software Services</option>
+                    <option value="Banking &amp; Financial Services">Banking &amp; Financial Services</option>
+                    <option value="Pharmaceuticals">Pharmaceuticals</option>
+                    <option value="Automobile &amp; Ancillaries">Automobile &amp; Ancillaries</option>
+                    <option value="Consumer Goods &amp; FMCG">Consumer Goods &amp; FMCG</option>
+                    <option value="Energy &amp; Mining">Energy &amp; Mining</option>
+                    <option value="Real Estate &amp; Construction">Real Estate &amp; Construction</option>
+                    <option value="Metals &amp; Mining">Metals &amp; Mining</option>
+                    <option value="Engineering &amp; Construction">Engineering &amp; Construction</option>
+                    <option value="Telecommunication Services">Telecommunication Services</option>
+                    <option value="Insurance">Insurance</option>
+                    <option value="Chemicals &amp; Adhesives">Chemicals &amp; Adhesives</option>
+                    <option value="Industrial Engineering">Industrial Engineering</option>
+                    <option value="Healthcare &amp; Diagnostics">Healthcare &amp; Diagnostics</option>
+                    <option value="Gold Commodity (ETF)">Gold Commodity (ETF)</option>
+                    <option value="Sovereign Gold Bonds">Sovereign Gold Bonds</option>
+                    <option value="Government Bonds">Government Bonds</option>
+                    <option value="Corporate Bonds">Corporate Bonds</option>
+                    <option value="Real Estate (REIT)">Real Estate (REIT)</option>
+                    <option value="Other Equities">Other Equities</option>
+                    <option value="__custom__">✏️ Custom Sector...</option>
+                  </select>
+                </label>
+                <label id="txn-new-stock-custom-sector-wrap" style="display:none;">Custom Sector Name
+                  <input id="txn-new-stock-custom-sector" placeholder="e.g. Defence &amp; Aerospace">
+                </label>
+                <label>Market Cap
+                  <select id="txn-new-stock-market-cap">
+                    <option value="Large Cap">Large Cap</option>
+                    <option value="Mid Cap">Mid Cap</option>
+                    <option value="Small Cap">Small Cap</option>
+                    <option value="Other/ETF">Other / ETF / REIT / Bond</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="manage-row">
+              <label>Date <input type="date" id="txn-date" required></label>
+              <label>Quantity <input type="number" step="any" id="txn-qty" oninput="onTxnAmountInputs()" required></label>
+            </div>
+            <div class="manage-row">
+              <label>Price (₹)
+                <div class="manage-input-with-btn">
+                  <input type="number" step="any" id="txn-price" oninput="onTxnAmountInputs()" required>
+                  <button type="button" class="ghost-btn fetch-price-btn" id="txn-fetch-price-btn" onclick="fetchTxnLatestPrice()" title="Fetch the most recent market price / NAV — you can still edit it before saving">⟳ Fetch</button>
+                </div>
+              </label>
+              <label>Amount (₹) <input type="number" step="any" id="txn-amount" placeholder="auto = qty × price"></label>
+            </div>
+            <p id="txn-price-status" class="manage-hint" style="margin:-0.25rem 0 0;"></p>
+            <div class="manage-row">
+              <label class="manage-full">Note <input id="txn-note" placeholder="optional"></label>
+            </div>
+            <div class="manage-actions">
+              <button type="submit" class="upload-btn" id="txn-submit-btn">Add Transaction</button>
+              <button type="button" class="ghost-btn" id="txn-cancel-btn" style="display:none;" onclick="resetTxnForm()">Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Update Balance (opaque components) -->
+        <div class="chart-card manage-card">
+          <div class="chart-header"><h3>🏦 Update Balance</h3></div>
+          <p class="manage-hint">NPS: enter the current value straight from your statement, plus what you contributed. Real Estate &amp; Home Loan: enter updated property values or loan balances directly, or record installment demands and disbursements. PF/PPF/Bonds/Cash/Crypto: current value auto-calculates from previous value + contribution + interest. Gold is tracked automatically from your SGB/GOLDBEES holdings.</p>
+          <form id="bal-form" class="manage-form" onsubmit="return handleBalSubmit(event)">
+            <input type="hidden" id="bal-edit-id" value="">
+            <input type="hidden" id="bal-value" value="0">
+            <div class="manage-row">
+              <label>Component
+                <select id="bal-component" onchange="updateBalComputedValue()">
+                  <option value="NPS-E">NPS E (Equity)</option>
+                  <option value="NPS-C">NPS C (Debt)</option>
+                  <option value="NPS-G">NPS G (Debt)</option>
+                  <option value="PF">PF</option>
+                  <option value="PPF">PPF</option>
+                  <option value="Bonds">Bonds</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Crypto">Crypto</option>
+                  <option value="RE-PROP">🏡 Real Estate (Property)</option>
+                  <option value="LOAN-HOME">🏦 Home Loan (Liability)</option>
+                </select>
+              </label>
+              <label>Date <input type="date" id="bal-date" required onchange="updateBalComputedValue()"></label>
+            </div>
+            <label class="manage-checkbox" id="bal-exit-all-wrap">
+              <input type="checkbox" id="bal-exit-all" onchange="onBalExitAllChange()">
+              Exit full position (withdraw the entire balance — current value goes to ₹0)
+            </label>
+            <!-- Real Estate Dedicated Payments Row: Bank & Self side-by-side -->
+            <div class="manage-row" id="bal-prop-payments-row" style="display:none;">
+              <label id="bal-prop-bank-wrap">Paid by Bank from Home Loan (₹)
+                <input type="text" inputmode="numeric" id="bal-prop-bank" value="0" placeholder="0" oninput="onBalPropBankInput()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-prop-bank-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+              <label id="bal-prop-self-wrap">Paid by Self / Out of Pocket (₹)
+                <input type="text" inputmode="numeric" id="bal-prop-self" value="0" placeholder="0" oninput="onBalPropSelfInput()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-prop-self-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+            </div>
+
+            <!-- Home Loan Disbursement Row -->
+            <div class="manage-row" id="bal-loan-disb-row" style="display:none;">
+              <label id="bal-disbursement-wrap">New Loan Disbursed by Bank (₹)
+                <input type="text" inputmode="numeric" id="bal-disbursement" value="0" placeholder="0" oninput="onBalDisbursementInput()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-disbursement-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+            </div>
+
+            <!-- Standard Contribution & Interest Row -->
+            <div class="manage-row" id="bal-standard-row">
+              <label id="bal-contrib-wrap"><span id="bal-contrib-label">Contributed this period (₹)</span>
+                <input type="text" inputmode="numeric" id="bal-contribution" value="0" oninput="updateBalComputedValue()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-contrib-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+              <label id="bal-interest-wrap"><span id="bal-interest-label">Interest earned this period (₹)</span>
+                <input type="text" inputmode="numeric" id="bal-interest" value="0" oninput="updateBalComputedValue()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-interest-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+            </div>
+
+            <!-- Real Estate Auto-Calculated Demand Row -->
+            <div class="manage-row" id="bal-prop-demand-row" style="display:none;">
+              <label class="manage-full">New Installment Demand Added
+                <span id="bal-milestone-display" class="manage-computed">₹0 L (₹0)</span>
+                <input type="hidden" id="bal-milestone" value="0">
+              </label>
+            </div>
+
+            <!-- Values Row -->
+            <div class="manage-row">
+              <label id="bal-prev-wrap">Previous value <span id="bal-prev-value" class="manage-computed">₹0</span></label>
+              <label id="bal-value-computed-wrap"><span id="bal-value-computed-label">Current value (₹)</span>
+                <span id="bal-value-display" class="manage-computed" title="Auto-calculated">₹0</span>
+              </label>
+              <label id="bal-value-input-wrap" style="display:none;"><span id="bal-value-input-label">Current value (₹)</span>
+                <input type="text" inputmode="numeric" id="bal-value-input" oninput="onBalValueDirectInput()" onblur="formatIndianInputBlur(this)">
+                <span id="bal-value-input-hint" class="bal-field-hint" style="display:none;"></span>
+              </label>
+            </div>
+            <div id="bal-re-loan-summary" class="bal-hint-box" style="display:none;"></div>
+            <div class="manage-row">
+              <label class="manage-full">Note <input id="bal-note" placeholder="optional"></label>
+            </div>
+            <div class="manage-actions">
+              <button type="submit" class="upload-btn" id="bal-submit-btn">Save Balance</button>
+              <button type="button" class="ghost-btn" id="bal-cancel-btn" style="display:none;" onclick="resetBalForm()">Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Close Month -->
+        <div class="chart-card manage-card">
+          <div class="chart-header"><h3>📅 Close Period <span style="font-weight:400;font-size:0.72rem;color:var(--text-muted);">automatic — manual close is a backup</span></h3></div>
+          <p class="manage-hint">Monthly snapshots close <strong>automatically</strong> when you first open the app in a new month, and every table/chart reflects ledger entries (including backdated ones) immediately — closing is <em>not</em> needed to see your data. Use this only as a backup, e.g. to snapshot tradeable prices on a specific mid-month date.</p>
+          <div class="manage-row">
+            <label>Close date <input type="date" id="close-date"></label>
+          </div>
+          <div class="manage-actions">
+            <button type="button" class="ghost-btn" onclick="startCloseChecklist()">📋 Month-close checklist</button>
+            <button type="button" class="upload-btn" id="close-period-btn" onclick="handleCloseMonth()">Close Period →</button>
+          </div>
+          <div id="close-checklist"></div>
+          <div id="close-preview" class="manage-preview"></div>
+        </div>
+
+        <!-- Latest price-refresh log (was its own tab) -->
+        <div class="chart-card manage-card">
+          <div class="chart-header"><h3>📋 Update Log</h3>
+            <button type="button" class="ghost-btn" onclick="toggleUpdateLog()" id="update-log-toggle">Show</button>
+          </div>
+          <div id="update-log-wrap" style="display:none;">
+            <div id="update-log-content"></div>
+          </div>
+        </div>
+
+        <!-- Backup / Restore -->
+        <div class="chart-card manage-card">
+          <div class="chart-header"><h3>💾 Backup &amp; Restore</h3></div>
+          <p class="manage-hint">Export a complete copy of all data. JSON is machine-restorable; Excel mirrors the original Portfolio Analysis.xlsx layout.</p>
+          <div class="manage-actions">
+            <button type="button" class="upload-btn" onclick="exportBackupJson()">⬇ Export JSON</button>
+            <button type="button" class="upload-btn" onclick="exportBackupXlsx()">⬇ Export Excel</button>
+            <label class="ghost-btn" for="import-backup" style="cursor:pointer;">⬆ Import JSON</label>
+            <input type="file" id="import-backup" accept=".json" hidden onchange="handleImportBackup(event)">
+          </div>
+          <div id="backup-status" class="manage-preview"></div>
+          <p class="manage-hint" style="margin-top:0.5rem;">Looking for the transaction/balance list? It's now in <strong>Periodic Performance → Transaction Log</strong>, where every entry is editable with a Closed/Pending status.</p>
+          <div class="manage-actions" style="margin-top:0.75rem;">
+            <button type="button" class="ghost-btn" id="resync-cloud-btn" onclick="forceResyncFromCloud()" title="Discard this device's local ledger cache and reload the committed data/*.json files"><span class="resync-icon">🔄</span> <span class="resync-label">Refresh from Cloud</span></button>
+          </div>
+          <p class="manage-hint" style="margin-top:0.4rem;">Committed a transaction elsewhere and it's not showing here? This device may have a stale local cache blocking updates — use this to force it to re-adopt the latest committed data. <strong>Only do this if you have no unsaved edits on this device</strong> — anything not yet committed here will be lost.</p>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Handy calculator for working out values while filling in the Manage tab's
+         forms. Deliberately a SIBLING of every .tab-content, not nested inside
+         one — .tab-content plays a transform-based fade-in animation on every
+         tab switch, and any active CSS transform on an ancestor becomes the
+         containing block for position:fixed descendants, which sent this FAB
+         to a wild computed position (landing on/near the bottom nav) instead
+         of its intended fixed corner. -->
+    <button type="button" class="calc-fab" id="calc-fab" onclick="toggleCalculator()" title="Calculator" style="display:none;">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="2" width="16" height="20" rx="2"></rect>
+        <line x1="8" y1="6" x2="16" y2="6"></line>
+        <line x1="8" y1="11" x2="8" y2="11.01"></line>
+        <line x1="12" y1="11" x2="12" y2="11.01"></line>
+        <line x1="16" y1="11" x2="16" y2="11.01"></line>
+        <line x1="8" y1="15" x2="8" y2="15.01"></line>
+        <line x1="12" y1="15" x2="12" y2="15.01"></line>
+        <line x1="16" y1="15" x2="16" y2="15.01"></line>
+        <line x1="8" y1="19" x2="8" y2="19.01"></line>
+        <line x1="12" y1="19" x2="12" y2="19.01"></line>
+        <line x1="16" y1="19" x2="16" y2="19.01"></line>
+      </svg>
+    </button>
+    <div id="calculator-panel" class="calculator-panel" style="display:none;">
+      <div class="calculator-header">
+        <span>Calculator</span>
+        <button type="button" class="calc-close" onclick="toggleCalculator()">✕</button>
+      </div>
+      <input id="calc-display" class="calculator-display" readonly value="0" onclick="calcCopyResult()" title="Click to copy result to clipboard">
+      <div class="calculator-keys">
+        <button type="button" class="calc-key calc-op" onclick="calcClear()" title="Clear (C or Delete)">C</button>
+        <button type="button" class="calc-key calc-op" onclick="calcBackspace()" title="Backspace (⌫)">⌫</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('(')" title="Left Parenthesis">(</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput(')')" title="Right Parenthesis">)</button>
+        <button type="button" class="calc-key" onclick="calcInput('7')">7</button>
+        <button type="button" class="calc-key" onclick="calcInput('8')">8</button>
+        <button type="button" class="calc-key" onclick="calcInput('9')">9</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('/')" title="Divide (/)">÷</button>
+        <button type="button" class="calc-key" onclick="calcInput('4')">4</button>
+        <button type="button" class="calc-key" onclick="calcInput('5')">5</button>
+        <button type="button" class="calc-key" onclick="calcInput('6')">6</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('*')" title="Multiply (* or X)">×</button>
+        <button type="button" class="calc-key" onclick="calcInput('1')">1</button>
+        <button type="button" class="calc-key" onclick="calcInput('2')">2</button>
+        <button type="button" class="calc-key" onclick="calcInput('3')">3</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('-')" title="Subtract (-)">−</button>
+        <button type="button" class="calc-key" onclick="calcInput('0')">0</button>
+        <button type="button" class="calc-key" onclick="calcInput('.')">.</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('%')" title="Percentage (%)">%</button>
+        <button type="button" class="calc-key calc-op" onclick="calcInput('+')" title="Add (+)">+</button>
+        <button type="button" class="calc-key calc-copy" id="calc-copy-btn" onclick="calcCopyResult()" title="Copy result to clipboard">📋 Copy</button>
+        <button type="button" class="calc-key calc-equals" onclick="calcEquals()" title="Calculate (= or Enter)">=</button>
+      </div>
+    </div>
+
+    <!-- AI Portfolio Copilot Floating Action Button -->
+    <button type="button" class="copilot-fab" id="copilot-fab" onclick="toggleCopilot()" title="AI Portfolio Copilot (Ask questions about your portfolio & research stocks live)">
+      <span class="copilot-fab-sparkle">✨</span>
+    </button>
+
+    <!-- AI Portfolio Copilot Drawer / Bottom Sheet -->
+    <div id="copilot-modal" class="instrument-modal-overlay copilot-overlay" style="display:none;" onclick="handleCopilotBackdropClick(event)">
+      <div class="copilot-drawer">
+        <div class="instrument-modal-drag-handle"></div>
+        <div class="copilot-header">
+          <div class="copilot-header-brand">
+            <div class="copilot-avatar">✨</div>
+            <div class="copilot-title-col">
+              <div class="copilot-title-row">
+                <h3>Portfolio Copilot</h3>
+              </div>
+              <div class="copilot-status-line">
+                <span class="copilot-status-dot"></span>
+                <span>Intelligent Portfolio Assistant</span>
+              </div>
+            </div>
+          </div>
+          <div class="copilot-header-actions">
+            <button type="button" class="instrument-modal-close" onclick="closeCopilot()" title="Close Copilot (Escape)">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="copilot-suggestions" id="copilot-suggestions">
+          <button type="button" class="copilot-chip" onclick="askCopilotPrompt('How is my asset allocation distributed?')">📊 Asset Allocation</button>
+          <button type="button" class="copilot-chip" onclick="askCopilotPrompt('What are my top stock holdings by weight and returns?')">🏆 Top Holdings</button>
+          <button type="button" class="copilot-chip" onclick="askCopilotPrompt('Show my net worth growth trend')">📈 Net Worth Trend</button>
+          <button type="button" class="copilot-chip" onclick="askCopilotPrompt('Research HDFCBANK: current price, 52W range and 1Y trend')">🔍 Research HDFCBANK</button>
+        </div>
+
+        <div class="copilot-messages" id="copilot-messages"></div>
+
+        <div class="copilot-input-bar">
+          <form id="copilot-form" onsubmit="handleCopilotSubmit(event)">
+            <input type="text" id="copilot-input" class="copilot-input" placeholder="Ask about your portfolio, allocations, or research any stock..." autocomplete="off">
+            <button type="submit" id="copilot-send-btn" class="copilot-send-btn" title="Send (Enter)">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Zerodha Coin-Inspired Instrument 360° View Modal / Bottom Sheet -->
+    <div id="instrument-detail-modal" class="instrument-modal-overlay" style="display:none;" onclick="handleInstrumentModalBackdropClick(event)">
+      <div class="instrument-modal-drawer">
+        <div class="instrument-modal-drag-handle"></div>
+        <div class="instrument-modal-header">
+          <button type="button" class="instrument-modal-close" onclick="closeInstrumentDetailModal()" title="Close (Escape)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+          <div class="instrument-modal-title-group">
+            <h2 id="instrument-modal-title">Instrument</h2>
+            <span id="instrument-modal-badge" class="instrument-badge">STOCK</span>
+          </div>
+          <span id="instrument-modal-sector" class="instrument-sector-pill">Sector</span>
+        </div>
+        
+        <div class="instrument-modal-body">
+          <!-- Top Hero Pricing Strip -->
+          <div class="instrument-hero-strip">
+            <div class="instrument-hero-price-col">
+              <span class="instrument-hero-label" id="instrument-hero-label">Current LTP</span>
+              <div class="instrument-hero-price-row">
+                <span id="instrument-modal-price" class="instrument-hero-price">₹0.00</span>
+                <span id="instrument-modal-change" class="instrument-hero-change">+0.00%</span>
+              </div>
+            </div>
+            <div id="instrument-modal-date" class="instrument-hero-date">As of Today</div>
+          </div>
+
+          <!-- KPI Summary Grid (3x2 on desktop, 2x3 on mobile) -->
+          <div class="instrument-kpi-grid" id="instrument-modal-kpis"></div>
+
+          <!-- Interactive Chart -->
+          <div class="instrument-chart-section">
+            <div class="instrument-section-header">
+              <span>Valuation vs Invested vs <span id="instrument-chart-price-label">LTP</span></span>
+              <span class="instrument-chart-hint" title="Click or tap any item in the legend above to show/hide lines">Tap legend to toggle</span>
+            </div>
+            <div class="instrument-chart-container">
+              <canvas id="instrument-detail-canvas"></canvas>
+            </div>
+          </div>
+
+          <!-- Transaction Ledger & History Table -->
+          <div class="instrument-ledger-section">
+            <div class="instrument-section-header">
+              <span>Transaction Ledger &amp; History</span>
+            </div>
+            <div class="instrument-table-wrapper">
+              <table class="instrument-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Action</th>
+                    <th style="text-align:right;" id="instrument-th-dqty">Δ Qty</th>
+                    <th style="text-align:right;" id="instrument-th-qty">Total Qty</th>
+                    <th style="text-align:right;" id="instrument-th-price">Price (₹)</th>
+                    <th style="text-align:right;">Δ Invested</th>
+                    <th style="text-align:right;" title="Sale proceeds (qty sold × sale price) — hover a value for the realized P&amp;L">Realized (₹)</th>
+                  </tr>
+                </thead>
+                <tbody id="instrument-modal-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Zerodha Coin-Inspired 360° X-Ray Look-Through & Recommendation Modal / Bottom Sheet Drawer -->
+    <div id="xray-slice-modal" class="instrument-modal-overlay" style="display:none;" onclick="handleXRaySliceModalBackdropClick(event)">
+      <div class="instrument-modal-drawer" style="max-width: 960px;">
+        <div class="instrument-modal-drag-handle"></div>
+        <div class="instrument-modal-header">
+          <button type="button" class="instrument-modal-close" onclick="closeXRaySliceModal()" title="Close (Escape)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+          <div class="instrument-modal-title-group">
+            <h2 id="xray-slice-modal-title">Look-Through Slice</h2>
+            <span id="xray-slice-modal-badge" class="instrument-badge">X-RAY SLICE</span>
+          </div>
+          <span id="xray-slice-modal-count" class="instrument-sector-pill">0 Holdings</span>
+        </div>
+        
+        <div class="instrument-modal-body">
+          <!-- Top Hero Strip -->
+          <div class="instrument-hero-strip">
+            <div class="instrument-hero-price-col">
+              <span class="instrument-hero-label" id="xray-slice-hero-label">Total Slice Valuation</span>
+              <div class="instrument-hero-price-row">
+                <span id="xray-slice-modal-val" class="instrument-hero-price">₹0.00</span>
+                <span id="xray-slice-modal-pct" class="instrument-hero-change">+0.0% of Equity</span>
+              </div>
+            </div>
+            <div id="xray-slice-modal-split" class="instrument-hero-date">Direct 0% / MF Look-Through 0%</div>
+          </div>
+
+          <!-- Strategic Action & Rationale Card (shown when clicking Recommendations scorecard) -->
+          <div id="xray-slice-modal-rec-card" style="display:none; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 16px; padding: 1.15rem 1.25rem; display: flex; flex-direction: column; gap: 0.75rem;">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:0.6rem;">
+              <span id="xray-slice-rec-action" style="font-size:0.88rem; font-weight:700; color:#818cf8; text-transform:uppercase; letter-spacing:0.04em;">Recommended Action</span>
+              <span id="xray-slice-rec-delta" style="font-size:0.85rem; font-weight:700; padding:0.2rem 0.65rem; border-radius:8px; background:rgba(255,255,255,0.06); color:#f9fafb;">Rebalance Delta</span>
+            </div>
+            <div id="xray-slice-rec-guidance" style="font-size:0.82rem; color:var(--text-secondary); line-height:1.5;"></div>
+          </div>
+
+          <!-- 4-Card Slice KPI Grid -->
+          <div class="instrument-kpi-grid xray-slice-kpi-grid" id="xray-slice-modal-kpis" style="grid-template-columns: repeat(4, 1fr);"></div>
+
+          <!-- Look-Through Holdings Table -->
+          <div class="instrument-ledger-section">
+            <div class="instrument-section-header">
+              <span>Look-Through Underlying Holdings</span>
+            </div>
+            <div class="instrument-table-wrapper" style="max-height: 420px;">
+              <table class="instrument-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Company / Underlying Stock</th>
+                    <th>Sector</th>
+                    <th style="text-align:right;">Direct Holding (₹)</th>
+                    <th style="text-align:right;">MF Look-Through (₹)</th>
+                    <th style="text-align:right;">Combined Exposure (₹)</th>
+                    <th style="text-align:right;">Share %</th>
+                    <th>Attribution Source(s)</th>
+                  </tr>
+                </thead>
+                <tbody id="xray-slice-modal-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  <div class="ptr-indicator" id="ptr-indicator"></div>
+
+  <!-- Mobile bottom navigation (hidden on desktop; top tab bar hidden on mobile) -->
+  <nav class="bottom-nav" id="bottom-nav">
+    <button class="bottom-nav-btn active" data-tab="overview" onclick="switchTab('overview')"><span class="bn-icon">📊</span><span class="bn-label">Overview</span></button>
+    <button class="bottom-nav-btn" data-tab="stocks" onclick="switchTab('stocks')"><span class="bn-icon">📈</span><span class="bn-label">Stocks</span></button>
+    <button class="bottom-nav-btn" data-tab="mfs" onclick="switchTab('mfs')"><span class="bn-icon">💰</span><span class="bn-label">MF</span></button>
+    <button class="bottom-nav-btn" data-tab="fixed-income" onclick="switchTab('fixed-income')"><span class="bn-icon">🏡</span><span class="bn-label">Other & RE</span></button>
+    <button class="bottom-nav-btn" data-tab="growth" onclick="switchTab('growth')"><span class="bn-icon">🚀</span><span class="bn-label">Growth</span></button>
+    <button class="bottom-nav-btn" data-tab="monthly" onclick="switchTab('monthly')"><span class="bn-icon">📅</span><span class="bn-label">Periodic</span></button>
+    <button class="bottom-nav-btn" data-tab="xray" onclick="switchTab('xray')"><span class="bn-icon">🔬</span><span class="bn-label">X-Ray</span></button>
+  </nav>
+  </div>
+
+
+  <!-- Scripts -->
+  <!-- defer keeps execution order (after the deferred chart.umd.js in <head>)
+       while letting the HTML parse/paint without waiting on script downloads. -->
+  <script defer src="js/crypto.js?v=196"></script>
+  <script defer src="auth.js?v=196"></script>
+  <script defer src="js/api.js?v=196"></script>
+  <script defer src="js/ledger.js?v=196"></script>
+  <script defer src="js/export.js?v=196"></script>
+  <script defer src="app.js?v=219"></script>
+  <script defer src="js/assistant.js?v=233"></script>
+  <script>
+    // ── Service Worker Registration with Update Detection ──────────────────────
+    // Registers the SW and sets up update detection so users get notified
+    // when a new version is available (e.g., after a new portfolio upload).
+    // Service Worker registration with automatic hard-reload on code updates.
+    // When a new SW activates (detected by old cache deletion in sw.js), it
+    // broadcasts RELOAD_APP to all open tabs — no banner, no user action needed.
+    if ('serviceWorker' in navigator) {
+      // updateViaCache:'none' → the browser always fetches sw.js from the network
+      // when checking for updates, never from the HTTP cache. Without this, a
+      // CDN/browser-cached sw.js can keep a device pinned to an old version for
+      // hours (the recurring "mobile is stale" problem).
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+        .then(function(registration) {
+          console.log('ServiceWorker registered. Scope:', registration.scope);
+
+          // Check for a new SW immediately, then every 5 minutes and whenever the
+          // tab regains focus — so a backgrounded mobile tab picks up new deploys.
+          registration.update();
+          setInterval(function() { registration.update(); }, 5 * 60 * 1000);
+          document.addEventListener('visibilitychange', function() {
+            if (document.visibilityState === 'visible') registration.update();
+          });
+        })
+        .catch(function(err) {
+          console.log('ServiceWorker registration failed:', err);
+        });
+
+      // Hard-reload when the SW signals a new version has activated.
+      navigator.serviceWorker.addEventListener('message', function(event) {
+        if (event.data && event.data.type === 'RELOAD_APP') {
+          window.location.reload();
+        }
+      });
+    }
+  </script>
+</body>
+</html>

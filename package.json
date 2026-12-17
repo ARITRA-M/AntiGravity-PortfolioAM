@@ -1,0 +1,25 @@
+{
+  "name": "antigravity-portfolio-analytics",
+  "version": "2.0.0",
+  "description": "Static portfolio intelligence and analytics dashboard",
+  "main": "server.js",
+  "scripts": {
+    "dev": "PORT=8080 node server.js",
+    "start": "node server.js",
+    "static": "PORT=8080 node scripts/static-server.js",
+    "test": "node tests/server-auth.test.js && node tests/compute-xirr.test.js && node tests/new-scrip.test.js && node tests/re-loan-schedule.test.js && node tests/market-overview-portfolio.test.js && node tests/portfolio-assistant.test.js && node tests/price-stale-and-sync.test.js"
+  },
+  "keywords": [
+    "portfolio",
+    "analytics",
+    "dashboard"
+  ],
+  "author": "Antigravity Pair Programmer",
+  "license": "ISC",
+  "dependencies": {
+    "chart.js": "^4.5.1",
+    "express": "^5.2.1",
+    "read-excel-file": "^9.0.10",
+    "xlsx": "^0.18.5"
+  }
+}
