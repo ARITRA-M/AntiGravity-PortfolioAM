@@ -610,9 +610,11 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const endpoints = [
-      (process.env.WORKER_PREVIEW_URL || 'https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/api/chat'),
       (process.env.WORKER_PROXY_URL || 'https://portfolio-proxy.aritra2k7.workers.dev/').replace(/\/+$/, '') + '/api/chat'
     ];
+    if (process.env.WORKER_PREVIEW_URL) {
+      endpoints.unshift(process.env.WORKER_PREVIEW_URL);
+    }
 
     let upstream = null;
     let lastErr = null;

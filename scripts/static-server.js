@@ -133,7 +133,6 @@ function handleChat(req, res) {
       }
 
       const endpoints = [
-        'https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/api/chat',
         'https://portfolio-proxy.aritra2k7.workers.dev/api/chat'
       ];
 

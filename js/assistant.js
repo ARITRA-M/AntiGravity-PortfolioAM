@@ -782,7 +782,7 @@ const PortfolioAssistant = (() => {
       const proxies = _proxyList();
       return proxies[0](rawUrl);
     }
-    return `https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/?url=${encodeURIComponent(rawUrl)}`;
+    return `https://portfolio-proxy.aritra2k7.workers.dev/?url=${encodeURIComponent(rawUrl)}`;
   }
 
   // Multi-tier resilient fetch with localhost and worker proxy fallbacks
@@ -798,7 +798,6 @@ const PortfolioAssistant = (() => {
         if (proxies && proxies[0]) urls.push(proxies[0](rawUrl));
       } catch (_) {}
     }
-    urls.push(`https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/?url=${encodeURIComponent(rawUrl)}`);
     urls.push(`https://portfolio-proxy.aritra2k7.workers.dev/?url=${encodeURIComponent(rawUrl)}`);
 
     for (const u of urls) {
@@ -1462,11 +1461,9 @@ User Question: ${promptText}`;
     const endpoints = isLocalhost
       ? [
           '/api/chat',
-          'https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/api/chat',
           'https://portfolio-proxy.aritra2k7.workers.dev/api/chat'
         ]
       : [
-          'https://feature-portfolio-assistant-chat-portfolio-proxy.aritra2k7.workers.dev/api/chat',
           'https://portfolio-proxy.aritra2k7.workers.dev/api/chat'
         ];
 
