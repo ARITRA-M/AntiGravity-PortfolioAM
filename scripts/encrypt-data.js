@@ -15,7 +15,11 @@ const crypto = require('crypto');
 const readline = require('readline');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
-const ITER = 310000;
+const ITER = 600000;
+const MIN_PASSWORD_LEN = 8;
+const COMPROMISED_PASSWORD_HASHES = new Set([
+  'c0073cb620c0322d00e0b42b09a0275dc624c928964a85c89bf62245fdd947e5',
+]);
 
 function promptHidden(question) {
   return new Promise((resolve) => {
@@ -76,8 +80,13 @@ async function main() {
 
   const password = process.env.DASHBOARD_PASSWORD ||
     await promptHidden('New dashboard password (will encrypt data files): ');
-  if (!password || password.length < 8) {
-    console.error('Password must be at least 8 characters.');
+  if (!password || password.length < MIN_PASSWORD_LEN) {
+    console.error(`Password must be at least ${MIN_PASSWORD_LEN} characters. Use a strong, unique passphrase.`);
+    process.exit(1);
+  }
+  const passwordHash = crypto.createHash('sha256').update(password).digest('hex');
+  if (COMPROMISED_PASSWORD_HASHES.has(passwordHash)) {
+    console.error('Refusing to use a previously exposed/compromised password. Choose a brand-new passphrase.');
     process.exit(1);
   }
 

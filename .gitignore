@@ -3,16 +3,28 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
-# Scratch/temp scripts & data dumps
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Build/deploy staging
+_site/
+
+# Scratch/temp scripts & plaintext data dumps (NEVER commit)
 refactor.py
 split_api.py
-dump_*.json
-breakup.json
 decrypt.js
 scratch.js
+test.js
+test_scope.html
+dump_*.json
+breakup.json
 scripts/_price_cache.json
-*.numbers
+portfolio-backup-*.json
 *.xlsx
+*.numbers
 
 # Local launcher bundle (regenerate with scripts/build-launcher.sh)
 Portfolio Dashboard.app/

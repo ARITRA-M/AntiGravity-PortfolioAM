@@ -881,15 +881,20 @@ async function commitData() {
       ledger_balances: (typeof balances !== 'undefined' && balances) || [],
       ledger_frozen_base: (typeof frozenBase !== 'undefined' && frozenBase) || null,
     };
-    if (typeof PortfolioCrypto !== 'undefined' && await PortfolioCrypto.hasKey()) {
-      for (const k of Object.keys(payload)) {
-        payload[k] = await PortfolioCrypto.encryptObject(payload[k]);
-      }
+    if (typeof PortfolioCrypto === 'undefined' || !(await PortfolioCrypto.hasKey())) {
+      throw new Error('Cannot commit unencrypted data — please unlock the dashboard with your password first.');
+    }
+    for (const k of Object.keys(payload)) {
+      payload[k] = await PortfolioCrypto.encryptObject(payload[k]);
     }
 
     const reqHeaders = { 'Content-Type': 'application/json' };
-    const savedToken = localStorage.getItem('ag_github_token');
-    if (savedToken) reqHeaders['X-GitHub-Token'] = savedToken;
+    if (!isLocal) {
+      const savedSyncSecret = localStorage.getItem('ag_sync_secret');
+      if (savedSyncSecret) reqHeaders['X-Sync-Secret'] = savedSyncSecret;
+      const savedToken = localStorage.getItem('ag_github_token');
+      if (savedToken) reqHeaders['X-GitHub-Token'] = savedToken;
+    }
 
     const res = await fetch(commitUrl, {
       method: 'POST',
@@ -910,20 +915,23 @@ async function commitData() {
       // Local ledger == committed now, so clear the dirty flag. The next reload will
       // adopt the committed ledger files (keeping all devices in sync).
       if (typeof clearLedgerDirty === 'function') clearLedgerDirty();
-    } else if (data.needsToken || (data.error && data.error.includes('GITHUB_TOKEN'))) {
-      const tokenPrompt = prompt('Cloudflare does not have GITHUB_TOKEN configured yet.\n\nEnter your GitHub Personal Access Token to commit directly from this device (saved locally):');
-      if (tokenPrompt && tokenPrompt.trim()) {
-        localStorage.setItem('ag_github_token', tokenPrompt.trim());
-        if (status) status.textContent = 'Retrying commit with GitHub token...';
+    } else if (data.needsSyncSecret) {
+      localStorage.removeItem('ag_sync_secret');
+      const secretPrompt = prompt('Enter your Cloudflare Worker Sync Secret (SYNC_SECRET) to authorize this commit:');
+      if (secretPrompt && secretPrompt.trim()) {
+        localStorage.setItem('ag_sync_secret', secretPrompt.trim());
+        if (status) status.textContent = 'Retrying commit with sync secret...';
         return commitData();
       } else {
-        if (status) status.textContent = '❌ ' + (data.error || 'GitHub token required to sync with cloud.');
+        if (status) status.textContent = '❌ ' + (data.error || 'Sync secret required to commit via Cloudflare Worker.');
       }
+    } else if (data.needsToken || (data.error && data.error.includes('GITHUB_TOKEN'))) {
+      if (status) status.textContent = '❌ ' + (data.error || 'Cloudflare Worker is not configured with GITHUB_TOKEN and SYNC_SECRET.');
     } else if (res.status === 401 && (data.error && data.error.includes('Bad credentials'))) {
       localStorage.removeItem('ag_github_token');
-      if (status) status.textContent = '❌ Invalid GitHub token. Please re-enter your GitHub token or configure it in Cloudflare.';
-    } else if (res.status === 401) {
-      if (status) status.textContent = '🔒 ' + (data.error || 'Session expired or authentication failed.');
+      if (status) status.textContent = '❌ Invalid GitHub token configured on Cloudflare Worker.';
+    } else if (res.status === 401 || res.status === 403) {
+      if (status) status.textContent = '🔒 ' + (data.error || 'Authentication failed or unauthorized.');
     } else {
       if (status) status.textContent = '❌ ' + (data.error || 'Commit failed. Check server logs.');
     }

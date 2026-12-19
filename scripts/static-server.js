@@ -16,8 +16,73 @@ const fs = require('fs');
 const path = require('path');
 const { pullFromCloud, commitAndPush } = require('./git-sync');
 
-const ROOT = path.join(__dirname, '..');
+const ROOT = path.resolve(__dirname, '..');
 const PORT = process.env.PORT || 8080;
+const HOST = process.env.HOST || '127.0.0.1';
+
+const ALLOWED_PROXY_HOSTS = new Set([
+  'query1.finance.yahoo.com',
+  'query2.finance.yahoo.com',
+  'www.nseindia.com',
+  'groww.in',
+  'api.mfapi.in',
+  'www.screener.in',
+  'screener.in',
+  'www.google.com',
+  'google.com',
+]);
+
+const PUBLIC_ROOT_FILES = new Set([
+  '/index.html',
+  '/style.css',
+  '/app.js',
+  '/auth.js',
+  '/sw.js',
+  '/manifest.json',
+]);
+
+const PUBLIC_DIR_PREFIXES = ['/js/', '/vendor/', '/icons/', '/data/'];
+
+function isLocalOrigin(origin) {
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+  } catch (_) {
+    return false;
+  }
+}
+
+function isLocalHostHeader(hostHeader) {
+  const host = String(hostHeader || '').split(':')[0].toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '';
+}
+
+function isAllowedStaticPath(urlPath) {
+  if (PUBLIC_ROOT_FILES.has(urlPath)) return true;
+  const lower = urlPath.toLowerCase();
+  if (lower.includes('/.') || lower.includes('..')) return false;
+  for (const prefix of PUBLIC_DIR_PREFIXES) {
+    if (lower.startsWith(prefix)) {
+      if (prefix === '/data/') return lower.endsWith('.json');
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedProxyTarget(targetUrl) {
+  let u;
+  try { u = new URL(targetUrl); } catch (_) { return { ok: false, status: 400, error: 'Malformed ?url=' }; }
+  if (u.protocol !== 'https:') return { ok: false, status: 403, error: 'Only https:// URLs are allowed' };
+  if (!ALLOWED_PROXY_HOSTS.has(u.hostname)) {
+    return { ok: false, status: 403, error: 'Host not allowed: ' + u.hostname };
+  }
+  if ((u.hostname === 'www.google.com' || u.hostname === 'google.com') && !u.pathname.startsWith('/finance/')) {
+    return { ok: false, status: 403, error: 'Only Google Finance paths are allowed' };
+  }
+  return { ok: true, url: u };
+}
 
 // Handle the one-click Commit: write data files, bump versions, git add/commit/push.
 // Lives here too (not just server.js) so the static dev flow can persist + sync.
@@ -34,7 +99,8 @@ function handleCommitData(req, res) {
     } catch (e) {
       const errMsg = (e && (e.stderr ? e.stderr.toString() : (e.stdout ? e.stdout.toString() : e.message))) || 'Unknown error';
       console.error('Commit failed:', errMsg);
-      res.writeHead(500, { 'Content-Type': 'application/json' });
+      const statusCode = e && e.statusCode ? e.statusCode : 500;
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Commit failed: ' + errMsg }));
     }
   });
@@ -75,9 +141,12 @@ function handleChat(req, res) {
       let lastErr = null;
       for (const workerUrl of endpoints) {
         try {
+          const forwardHeaders = { 'Content-Type': 'application/json' };
+          const syncSecret = req.headers['x-sync-secret'] || process.env.SYNC_SECRET;
+          if (syncSecret) forwardHeaders['X-Sync-Secret'] = String(syncSecret);
           const resp = await fetch(workerUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: forwardHeaders,
             body: JSON.stringify(payload),
             signal: AbortSignal.timeout(45000)
           });
@@ -95,18 +164,18 @@ function handleChat(req, res) {
 
       if (upstream && upstream.ok) {
         const data = await upstream.json();
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(data));
       }
 
       // If remote worker returned an error:
-      res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(502, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         success: false,
         error: 'Failed to contact Cloudflare AI Worker: ' + (lastErr || 'Request timed out')
       }));
     } catch (e) {
-      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: e.message }));
     }
   });
@@ -131,6 +200,15 @@ const MIME = {
 };
 
 const server = http.createServer((req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+
+  if (!isLocalHostHeader(req.headers.host) || !isLocalOrigin(req.headers.origin)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Cross-origin or non-local request rejected' }));
+  }
+
   const route = req.url.split('?')[0];
 
   // Local CORS proxy endpoint — allows double-clicked local app (localhost:8080)
@@ -143,7 +221,12 @@ const server = http.createServer((req, res) => {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'Missing ?url= parameter' }));
     }
-    const isNse = targetUrl.includes('nseindia.com');
+    const check = isAllowedProxyTarget(targetUrl);
+    if (!check.ok) {
+      res.writeHead(check.status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: check.error }));
+    }
+    const isNse = check.url.hostname === 'www.nseindia.com';
     fetch(targetUrl, {
       headers: {
         'User-Agent': isNse
@@ -157,12 +240,11 @@ const server = http.createServer((req, res) => {
         const body = await upResp.arrayBuffer();
         res.writeHead(upResp.status, {
           'Content-Type': upResp.headers.get('Content-Type') || 'application/json',
-          'Access-Control-Allow-Origin': '*',
         });
         res.end(Buffer.from(body));
       })
       .catch((err) => {
-        res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.writeHead(502, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
       });
     return;
@@ -175,21 +257,36 @@ const server = http.createServer((req, res) => {
     if (route === '/api/chat') return handleChat(req, res);
   }
 
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(req.url.split('?')[0]);
+  } catch (_) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    return res.end('Bad Request');
+  }
   if (urlPath === '/') urlPath = '/index.html';
+  urlPath = path.posix.normalize(urlPath);
 
-  // Resolve within ROOT only — block path traversal (../)
-  const filePath = path.normalize(path.join(ROOT, urlPath));
-  if (!filePath.startsWith(ROOT)) {
+  if (urlPath.startsWith('/api/')) {
+    // 404 on /api/* is intentional — tells the frontend "no backend here".
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    return res.end('Not found');
+  }
+
+  if (!isAllowedStaticPath(urlPath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    return res.end('Not found');
+  }
+
+  // Resolve within ROOT only — strict boundary check against sibling-prefix bypass
+  const filePath = path.resolve(ROOT, '.' + urlPath);
+  if (!filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('Forbidden');
-    return;
+    return res.end('Forbidden');
   }
 
   fs.readFile(filePath, (err, data) => {
     if (err) {
-      // 404 on /api/* is intentional — it tells the frontend "no backend here",
-      // which is how the app auto-selects static (client-side) mode.
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');
       return;
@@ -200,8 +297,8 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`\n  Portfolio (static, no backend) → http://localhost:${PORT}\n`);
+server.listen(PORT, HOST, () => {
+  console.log(`\n  Portfolio (static, no backend) → http://${HOST}:${PORT}\n`);
   console.log('  No password is needed to start the server.');
   console.log('  Enter your dashboard password in the browser to decrypt your data.');
   console.log('  (Use `npm run dev` if you need the commit / git-push feature.)\n');

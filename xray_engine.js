@@ -20,7 +20,10 @@ function readDataJSON(file) {
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     if (raw && raw.__encrypted === true) {
       const pwd = process.env.DASHBOARD_PASSWORD;
-      if (!pwd) throw new Error('DASHBOARD_PASSWORD environment variable is required');
+      if (!pwd) {
+        console.error(`Cannot decrypt ${file}: DASHBOARD_PASSWORD env var is not set.`);
+        return [];
+      }
       return decryptEnvelope(raw, pwd);
     }
     return Array.isArray(raw) ? raw : [];
@@ -37,7 +40,7 @@ function readEncryptedObjectJSON(file) {
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     if (raw && raw.__encrypted === true) {
       const pwd = process.env.DASHBOARD_PASSWORD;
-      if (!pwd) throw new Error('DASHBOARD_PASSWORD environment variable is required');
+      if (!pwd) return null;
       return decryptEnvelope(raw, pwd);
     }
     return raw;
@@ -787,10 +790,32 @@ function analyzePortfolio(latestMfInput, latestEquityInput, opts = {}) {
     recommendations
   };
 
-  try {
-    fs.writeFileSync(path.join(dataDir, 'xray_report.json'), JSON.stringify(report, null, 2));
-  } catch (err) {
-    console.error('Failed to write xray_report.json:', err.message);
+  if (opts && opts.writeFile === true) {
+    const pwd = process.env.DASHBOARD_PASSWORD;
+    if (!pwd) {
+      console.error('Refusing to write plaintext xray_report.json: set DASHBOARD_PASSWORD to write encrypted output.');
+    } else {
+      try {
+        const salt = crypto.randomBytes(16);
+        const iter = 600000;
+        const key = crypto.pbkdf2Sync(pwd, salt, iter, 32, 'sha256');
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        const ct = Buffer.concat([cipher.update(JSON.stringify(report), 'utf8'), cipher.final()]);
+        const tag = cipher.getAuthTag();
+        const envelope = {
+          __encrypted: true,
+          v: 1,
+          iter,
+          salt: salt.toString('base64'),
+          iv: iv.toString('base64'),
+          ct: Buffer.concat([ct, tag]).toString('base64'),
+        };
+        fs.writeFileSync(path.join(dataDir, 'xray_report.json'), JSON.stringify(envelope, null, 2));
+      } catch (err) {
+        console.error('Failed to write encrypted xray_report.json:', err.message);
+      }
+    }
   }
 
   return report;

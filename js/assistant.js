@@ -1474,9 +1474,14 @@ User Question: ${promptText}`;
     for (const endpoint of endpoints) {
       try {
         const timeoutMs = endpoint.startsWith('http') ? 35000 : 8000;
+        const reqHeaders = { 'Content-Type': 'application/json' };
+        try {
+          const syncSecret = typeof localStorage !== 'undefined' ? localStorage.getItem('ag_sync_secret') : null;
+          if (syncSecret) reqHeaders['X-Sync-Secret'] = syncSecret;
+        } catch (_) {}
         const res = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: reqHeaders,
           body: JSON.stringify({
             messages,
             systemPrompt,

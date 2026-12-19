@@ -10,7 +10,7 @@
 
 const PortfolioCrypto = (() => {
   const KEY_STORAGE = 'portfolio_data_key';
-  const DEFAULT_ITER = 310000;
+  const DEFAULT_ITER = 600000;
 
   let cachedKey = null;   // CryptoKey
   let cachedSalt = null;  // base64 string the key was derived with
@@ -31,7 +31,15 @@ const PortfolioCrypto = (() => {
   }
 
   function isEnvelope(obj) {
-    return !!(obj && typeof obj === 'object' && obj.__encrypted === true && obj.ct && obj.iv && obj.salt);
+    return !!(
+      obj &&
+      typeof obj === 'object' &&
+      obj.__encrypted === true &&
+      obj.v === 1 &&
+      typeof obj.salt === 'string' && obj.salt.length > 0 &&
+      typeof obj.iv === 'string' && obj.iv.length > 0 &&
+      typeof obj.ct === 'string' && obj.ct.length > 20
+    );
   }
 
   async function deriveKey(password, saltB64, iter) {

@@ -6,6 +6,7 @@ const { pullFromCloud, commitAndPush } = require('./scripts/git-sync');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
 const SESSION_COOKIE = 'portfolio_session';
 const SESSION_TTL_MS = Number(process.env.SESSION_TTL_MS || 7 * 24 * 60 * 60 * 1000);
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD;
@@ -14,7 +15,52 @@ if (!DASHBOARD_PASSWORD) {
   console.error('Start the server with: DASHBOARD_PASSWORD=<your password> npm run dev');
   process.exit(1);
 }
+const PASSWORD_HASH = crypto.createHash('sha256').update(String(DASHBOARD_PASSWORD)).digest();
 const sessions = new Map();
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_RATE_MAX_ATTEMPTS = 10;
+const loginAttempts = new Map();
+
+function verifyPassword(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const candidateHash = crypto.createHash('sha256').update(candidate).digest();
+  return crypto.timingSafeEqual(candidateHash, PASSWORD_HASH);
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) return { allowed: true };
+  if (entry.count >= LOGIN_RATE_MAX_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  return { allowed: true };
+}
+
+function recordFailedLogin(ip) {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_RATE_WINDOW_MS });
+  } else {
+    entry.count++;
+  }
+}
+
+function isValidSymbol(symbol) {
+  return /^[A-Za-z0-9._&-]{1,32}$/.test(String(symbol || ''));
+}
+
+function isValidSchemeCode(code) {
+  return /^\d{1,10}$/.test(String(code || ''));
+}
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
 
 app.use(express.json({ limit: '50mb' }));
 
@@ -56,11 +102,20 @@ function clearSessionCookie(res) {
 }
 
 app.post('/api/login', (req, res) => {
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const rate = checkLoginRateLimit(clientIp);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    return res.status(429).json({ error: 'Too many failed login attempts. Try again later.' });
+  }
+
   const password = String(req.body?.password || '');
-  if (!password || password !== DASHBOARD_PASSWORD) {
+  if (!verifyPassword(password)) {
+    recordFailedLogin(clientIp);
     return res.status(401).json({ error: 'Incorrect dashboard password' });
   }
 
+  loginAttempts.delete(clientIp);
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + SESSION_TTL_MS;
   sessions.set(token, { expiresAt });
@@ -81,7 +136,29 @@ app.post('/api/logout', (req, res) => {
   res.json({ authenticated: false });
 });
 
-app.use('/data', requireAuth, express.static(path.join(__dirname, 'data')));
+// Normalize & gate /data case-insensitively (prevents /DATA/ bypass on macOS APFS/HFS+).
+app.use((req, res, next) => {
+  let decodedPath = req.path;
+  try { decodedPath = decodeURIComponent(req.path); } catch (_) {
+    return res.status(400).send('Bad Request');
+  }
+  const lower = path.posix.normalize(decodedPath).toLowerCase();
+  if (lower === '/data' || lower.startsWith('/data/')) {
+    return requireAuth(req, res, () => {
+      const rel = path.posix.normalize(decodedPath).slice('/data'.length);
+      if (!rel || rel === '/' || rel.includes('..') || !rel.toLowerCase().endsWith('.json')) {
+        return res.status(404).send('Not found');
+      }
+      const dataDir = path.join(__dirname, 'data');
+      const resolved = path.resolve(dataDir, '.' + rel);
+      if (!resolved.startsWith(dataDir + path.sep)) {
+        return res.status(403).send('Forbidden');
+      }
+      return res.sendFile(resolved);
+    });
+  }
+  next();
+});
 
 app.get('/vendor/chart.umd.js', (_req, res) => {
   res.sendFile(path.join(__dirname, 'node_modules', 'chart.js', 'dist', 'chart.umd.js'));
@@ -93,14 +170,25 @@ app.get('/vendor/read-excel-file.min.js', (_req, res) => {
   res.sendFile(file);
 });
 
-app.use(express.static(path.join(__dirname), {
-  index: false,
-  setHeaders: (res, filePath) => {
-    if (filePath.includes(`${path.sep}data${path.sep}`)) {
-      res.statusCode = 404;
-    }
+const PUBLIC_ROOT_FILES = new Set([
+  '/index.html',
+  '/style.css',
+  '/app.js',
+  '/auth.js',
+  '/sw.js',
+  '/manifest.json',
+]);
+const PUBLIC_DIRS = ['js', 'vendor', 'icons'];
+
+for (const dir of PUBLIC_DIRS) {
+  app.use(`/${dir}`, express.static(path.join(__dirname, dir), { dotfiles: 'ignore' }));
+}
+app.use((req, res, next) => {
+  if ((req.method === 'GET' || req.method === 'HEAD') && PUBLIC_ROOT_FILES.has(req.path)) {
+    return res.sendFile(path.join(__dirname, req.path.slice(1)));
   }
-}));
+  next();
+});
 
 app.use('/api', requireAuth);
 
@@ -141,6 +229,7 @@ function setCache(key, data) {
 // halving the number of outbound HTTP requests per stock.
 app.get('/api/stock-quote/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const cacheKey = `goog:${symbol}`;
 
   // Serve from cache if fresh
@@ -191,6 +280,7 @@ app.get('/api/stock-quote/:symbol', async (req, res) => {
 // LEGACY: kept for backward compat — internally uses the same cache as /api/stock-quote
 app.get('/api/live-stock-price/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const cacheKey = `goog:${symbol}`;
   const cached = getCached(cacheKey);
   if (cached) return res.json({ symbol, price: cached.price, source: cached.source, cached: true });
@@ -224,6 +314,7 @@ app.get('/api/live-stock-price/:symbol', async (req, res) => {
 // Falls back to a fresh fetch only if the cache is cold.
 app.get('/api/stock-prev-close/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const cacheKey = `goog:${symbol}`;
 
   // Read from the shared Google Finance cache first
@@ -260,6 +351,7 @@ function resolveServerYahooSymbol(symbol) {
 
 app.get('/api/stock-quote-yahoo/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const yahooSymbol = resolveServerYahooSymbol(symbol);
   const cacheKey = `yahoo:${symbol}`;
 
@@ -373,6 +465,7 @@ app.get('/api/sensex-daily-change', async (req, res) => {
 // Yahoo Finance individual endpoints (legacy, served from cache populated above)
 app.get('/api/live-stock-price-yahoo/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const yahooSymbol = symbol.replace(/-RR$/, '');
   const cacheKey = `yahoo:${symbol}`;
   const cached = getCached(cacheKey);
@@ -401,6 +494,7 @@ app.get('/api/live-stock-price-yahoo/:symbol', async (req, res) => {
 
 app.get('/api/stock-prev-close-yahoo/:symbol', async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
+  if (!isValidSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
   const cacheKey = `yahoo:${symbol}`;
   const cached = getCached(cacheKey);
   if (cached && cached.prevClose != null) return res.json({ symbol, prevClose: cached.prevClose, source: 'yahoo', cached: true });
@@ -432,6 +526,7 @@ app.get('/api/stock-prev-close-yahoo/:symbol', async (req, res) => {
 // is only used locally to avoid needing the CORS proxy for mfapi.
 app.get('/api/live-mf-nav/:schemeCode', async (req, res) => {
   const schemeCode = req.params.schemeCode;
+  if (!isValidSchemeCode(schemeCode)) return res.status(400).json({ error: 'Invalid scheme code' });
   const cacheKey = `mf:${schemeCode}`;
 
   const cached = getCached(cacheKey);
@@ -523,9 +618,12 @@ app.post('/api/chat', async (req, res) => {
     let lastErr = null;
     for (const workerUrl of endpoints) {
       try {
+        const forwardHeaders = { 'Content-Type': 'application/json' };
+        const syncSecret = req.headers['x-sync-secret'] || process.env.SYNC_SECRET;
+        if (syncSecret) forwardHeaders['X-Sync-Secret'] = String(syncSecret);
         const resp = await fetch(workerUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: forwardHeaders,
           body: JSON.stringify(payload)
         });
         if (resp && resp.ok) {
@@ -563,7 +661,8 @@ app.post('/api/commit-data', (req, res) => {
   } catch (e) {
     const errMsg = (e && (e.stderr ? e.stderr.toString() : (e.stdout ? e.stdout.toString() : e.message))) || 'Unknown error';
     console.error('Commit failed:', errMsg);
-    res.status(500).json({ error: 'Commit failed: ' + errMsg });
+    const statusCode = e && e.statusCode ? e.statusCode : 500;
+    res.status(statusCode).json({ error: 'Commit failed: ' + errMsg });
   }
 });
 
@@ -592,20 +691,21 @@ app.post('/api/xray/run', (req, res) => {
   }
 });
 
-// Catch-all: serve index.html for any non-file route (SPA fallback)
-// Express 5 uses path-to-regexp v8+ which does not support bare '*'
-// Use a middleware that catches all unmatched GET requests
+// Catch-all: serve index.html for SPA navigation routes only — return 404 for
+// dotfiles, backend/internal files, and unknown asset extensions.
 app.use((req, res, next) => {
   if ((req.method === 'GET' || req.method === 'HEAD') && !req.path.startsWith('/api/')) {
-    res.sendFile(path.join(__dirname, 'index.html'));
-  } else {
-    next();
+    if (req.path.includes('/.') || path.extname(req.path)) {
+      return res.status(404).send('Not found');
+    }
+    return res.sendFile(path.join(__dirname, 'index.html'));
   }
+  next();
 });
 
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`Portfolio dashboard running on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Portfolio dashboard running on http://${HOST}:${PORT}`);
   });
 }
 

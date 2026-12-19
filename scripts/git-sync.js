@@ -1,11 +1,23 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 
 const ALLOWED_SAVE_KEYS = new Set([
   'portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
   'ledger_transactions', 'ledger_balances', 'ledger_frozen_base',
 ]);
+
+function isEncryptedEnvelope(obj) {
+  return !!(
+    obj &&
+    typeof obj === 'object' &&
+    obj.__encrypted === true &&
+    obj.v === 1 &&
+    typeof obj.salt === 'string' && obj.salt.length > 0 &&
+    typeof obj.iv === 'string' && obj.iv.length > 0 &&
+    typeof obj.ct === 'string' && obj.ct.length > 20
+  );
+}
 
 function hasRemoteRef(ref, execOpts) {
   try {
@@ -72,12 +84,26 @@ function commitAndPush(repoDir, payload) {
   const commitMsg = `Update portfolio data ${todayStr}`;
   const results = [];
 
+  const allowPlaintext = process.env.ALLOW_PLAINTEXT_DATA === '1';
   const dataDir = path.join(repoDir, 'data');
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+  const filesToStage = [];
   let savedCount = 0;
+
+  for (const [key, value] of Object.entries(payload || {})) {
+    if (!ALLOWED_SAVE_KEYS.has(key)) continue;
+    if (!allowPlaintext && !isEncryptedEnvelope(value)) {
+      const err = new Error(`Refusing to write unencrypted payload for "${key}". Unlock the dashboard to encrypt data before committing.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   for (const [key, value] of Object.entries(payload || {})) {
     if (ALLOWED_SAVE_KEYS.has(key)) {
-      fs.writeFileSync(path.join(dataDir, key + '.json'), JSON.stringify(value, null, 2), 'utf-8');
+      const relPath = path.join('data', key + '.json');
+      fs.writeFileSync(path.join(repoDir, relPath), JSON.stringify(value, null, 2), 'utf-8');
+      filesToStage.push(relPath);
       savedCount++;
     }
   }
@@ -91,6 +117,7 @@ function commitAndPush(repoDir, payload) {
   );
   if (appUpdated !== appContent) {
     fs.writeFileSync(appJsPath, appUpdated, 'utf-8');
+    filesToStage.push('app.js');
     results.push(`APP_VERSION → ${todayStr}`);
   }
 
@@ -104,16 +131,19 @@ function commitAndPush(repoDir, payload) {
       `portfolio-analytics-v${newVer}`
     );
     fs.writeFileSync(swJsPath, swUpdated, 'utf-8');
+    filesToStage.push('sw.js');
     results.push(`CACHE_NAME → v${newVer}`);
   }
 
   const execOpts = { cwd: repoDir, encoding: 'utf-8', timeout: 45000, maxBuffer: 10 * 1024 * 1024 };
-  execSync('git add -A', execOpts);
-  results.push('git add -A');
+  if (filesToStage.length > 0) {
+    execFileSync('git', ['add', '--', ...filesToStage], execOpts);
+    results.push(`git add (${filesToStage.length} files)`);
+  }
 
   const stagedFiles = execSync('git diff --cached --name-only', execOpts).trim();
   if (stagedFiles) {
-    execSync(`git commit -m "${commitMsg}"`, execOpts);
+    execFileSync('git', ['commit', '-m', commitMsg], execOpts);
     results.push(`git commit: "${commitMsg}"`);
   } else {
     results.push('git commit: working tree already clean (no new staged changes)');
@@ -161,4 +191,4 @@ function commitAndPush(repoDir, payload) {
   return results;
 }
 
-module.exports = { ALLOWED_SAVE_KEYS, pullFromCloud, commitAndPush };
+module.exports = { ALLOWED_SAVE_KEYS, isEncryptedEnvelope, pullFromCloud, commitAndPush };

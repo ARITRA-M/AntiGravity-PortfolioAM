@@ -29,6 +29,7 @@ function getAuthHeaders() {
 function clearAuthToken() {
   authState = false;
   localStorage.removeItem(CLIENT_AUTH_CONFIG.storageKey);
+  localStorage.removeItem('ag_github_token');
   if (typeof PortfolioCrypto !== 'undefined') PortfolioCrypto.clearKey();
 }
 
@@ -120,6 +121,8 @@ async function unlockAppClient(overlay, password) {
   }
   if (PortfolioCrypto.isEnvelope(envelope)) {
     await PortfolioCrypto.unlockWithPassword(password, envelope); // throws if wrong
+  } else if (window.__isGitHubPages) {
+    throw new Error('Portfolio data files are not encrypted. Refusing to open on a public host.');
   } else {
     console.warn('Data files are not encrypted yet — run scripts/encrypt-data.js and push.');
   }
@@ -197,11 +200,11 @@ function showLogin(message = '') {
 
 function escapeAuthHtml(value) {
   return String(value || '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"')
-    .replace(/'/g, '&' + '#39;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
