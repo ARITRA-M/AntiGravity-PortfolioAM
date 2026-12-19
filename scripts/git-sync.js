@@ -19,6 +19,32 @@ function isEncryptedEnvelope(obj) {
   );
 }
 
+function isTransientGitNetworkError(err) {
+  const msg = String((err && (err.stderr || err.message)) || '');
+  return /could not resolve host|temporary failure in name resolution|failed to connect|connection timed out|operation timed out|connection reset|recv failure|http\/2 stream/i.test(msg);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function gitNetworkRetry(args, execOpts, maxAttempts = 3) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return execFileSync('git', args, execOpts);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientGitNetworkError(err)) {
+        sleepSync(attempt * 1000);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 function hasRemoteRef(ref, execOpts) {
   try {
     execSync(`git show-ref --verify --quiet ${ref}`, execOpts);
@@ -40,7 +66,7 @@ function pullFromCloud(repoDir) {
   const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
   const details = [];
 
-  execSync('git fetch origin', execOpts);
+  gitNetworkRetry(['fetch', 'origin'], execOpts);
   try { execSync('git checkout -- data/', execOpts); } catch (_) {}
 
   if (hasRemoteRef(`refs/remotes/origin/${branch}`, execOpts)) {
@@ -150,11 +176,11 @@ function commitAndPush(repoDir, payload) {
   }
 
   const branch = execSync('git rev-parse --abbrev-ref HEAD', execOpts).trim();
-  execSync('git fetch origin', execOpts);
+  gitNetworkRetry(['fetch', 'origin'], execOpts);
 
   if (hasRemoteRef(`refs/remotes/origin/${branch}`, execOpts)) {
     try {
-      execSync(`git pull --rebase origin ${branch}`, execOpts);
+      gitNetworkRetry(['pull', '--rebase', 'origin', branch], execOpts);
       results.push(`git pull --rebase: synced with origin/${branch}`);
     } catch (pullErr) {
       console.warn('git pull --rebase note:', (pullErr.stderr || pullErr.message || '').toString().trim());
@@ -175,12 +201,12 @@ function commitAndPush(repoDir, payload) {
     }
   }
 
-  const pushOutput = execSync(`git push origin ${branch}`, execOpts).toString().trim();
+  const pushOutput = gitNetworkRetry(['push', 'origin', branch], execOpts).toString().trim();
   results.push(`git push: ${branch} (${pushOutput.split('\n').pop() || 'ok'})`);
 
   if (branch !== 'main') {
     try {
-      execSync(`git push origin ${branch}:main`, execOpts);
+      gitNetworkRetry(['push', 'origin', `${branch}:main`], execOpts);
       results.push(`git push: ${branch} → main (Pages deploy)`);
     } catch (e) {
       results.push(`⚠️ could not fast-forward main: ${(e.stderr || e.message || '').split('\n').pop()}`);
