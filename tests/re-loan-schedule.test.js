@@ -28,7 +28,7 @@ const sandbox = {
     },
     new_investment: {
       'Real Estate (Property)': { values: [10.50, 0.24, 0.00, 0.90, 0.00, 0.00] },
-      'Home Loan (Liability)': { values: [0.09, 0.15, 0.17, 2.83, 10.00, 0.00] }
+      'Home Loan (Liability)': { values: [0.00, 0.00, 0.00, 2.10, 10.00, 0.00] }
     }
   },
   balances: [],
@@ -155,6 +155,84 @@ test('Indian numbering and currency formatting helpers format properly with Indi
   assert.strictEqual(grossProperty, 15082569);
   assert.strictEqual(sandbox.formatIndianCurrency(demand), '₹20.19 L (₹20,18,569)');
   assert.strictEqual(sandbox.formatIndianCurrency(grossProperty), '₹150.83 L (₹1,50,82,569)');
+});
+
+test('Loan interest is excluded from New Investment in historical and live ledger calculations', () => {
+  assert.strictEqual(sandbox.getHistoricalLoanHomeNewInv('2026-04-02'), 0);
+  assert.strictEqual(sandbox.getHistoricalLoanHomeNewInv('2026-05-01'), 0);
+  assert.strictEqual(sandbox.getHistoricalLoanHomeNewInv('2026-06-01'), 0);
+  assert.strictEqual(sandbox.getHistoricalLoanHomeNewInv('2026-07-01'), 2.10);
+
+  // Full breakupSummary rebuild excludes LOAN-HOME interest from Total Investment
+  const dates = ['2026-05-01', '2026-06-01', '2026-07-01', '2026-08-02', '2026-12-01'];
+  const mkSeries = (label, vals) => ({ label, values: vals.slice() });
+  vm.runInContext(`
+    frozenBase = { baseDate: '2026-05-01', eraStart: '2026-05-01', equity: [], mf: [] };
+    transactions = [];
+    balances = [
+      { id: 'b1', date: '2026-08-05', component: 'LOAN-HOME', value: -10690000, contribution: 1000000, interest: 0 },
+      { id: 'b2', date: '2026-08-31', component: 'LOAN-HOME', value: -10690000, contribution: 0, interest: 66490 },
+      { id: 'b3', date: '2026-12-01', component: 'LOAN-HOME', value: -10690000, contribution: 0, interest: 76992 }
+    ];
+  `, sandbox);
+  sandbox.latestEquity = [];
+  sandbox.latestMf = [];
+  sandbox.breakupSummary = {
+    dates,
+    net_worth: {
+      'Stocks (Equity)': mkSeries('Stocks', [100, 100, 100, 100, 100]),
+      'Mutual Funds (Equity)': mkSeries('Mutual Funds', [50, 50, 50, 50, 50]),
+      'Gold (Gold)': mkSeries('Gold', [0, 0, 0, 0, 0]),
+      'NPS E (Equity)': mkSeries('NPS E', [0, 0, 0, 0, 0]),
+      'NPS C (Debt)': mkSeries('NPS C', [0, 0, 0, 0, 0]),
+      'NPS G (Debt)': mkSeries('NPS G', [0, 0, 0, 0, 0]),
+      'PF (Debt)': mkSeries('PF', [0, 0, 0, 0, 0]),
+      'PPF (Debt)': mkSeries('PPF', [0, 0, 0, 0, 0]),
+      'Bonds (Debt)': mkSeries('Bonds', [0, 0, 0, 0, 0]),
+      'Cash (Liquid)': mkSeries('Cash', [0, 0, 0, 0, 0]),
+      'Crypto (Alternate)': mkSeries('Crypto', [0, 0, 0, 0, 0]),
+      'Real Estate (Property)': mkSeries('Real Estate', [36.48, 36.48, 130.64, 130.64, 130.64]),
+      'Home Loan (Liability)': mkSeries('Home Loan', [-25.74, -25.74, -116.90, -106.90, -106.90]),
+      'Total': mkSeries('Total', [160.74, 160.74, 163.74, 173.74, 173.74])
+    },
+    new_investment: {
+      'Stocks (Equity)': mkSeries('Stocks', [0, 0, 0, 0, 0]),
+      'Mutual Funds (Equity)': mkSeries('Mutual Funds', [0, 0, 0, 0, 0]),
+      'Gold (Gold)': mkSeries('Gold', [0, 0, 0, 0, 0]),
+      'NPS E (Equity)': mkSeries('NPS E', [0, 0, 0, 0, 0]),
+      'NPS C (Debt)': mkSeries('NPS C', [0, 0, 0, 0, 0]),
+      'NPS G (Debt)': mkSeries('NPS G', [0, 0, 0, 0, 0]),
+      'PF (Debt)': mkSeries('PF', [0, 0, 0, 0, 0]),
+      'PPF (Debt)': mkSeries('PPF', [0, 0, 0, 0, 0]),
+      'Bonds (Debt)': mkSeries('Bonds', [0, 0, 0, 0, 0]),
+      'Cash (Liquid)': mkSeries('Cash', [0, 0, 0, 0, 0]),
+      'Crypto (Alternate)': mkSeries('Crypto', [0, 0, 0, 0, 0]),
+      'Real Estate (Property)': mkSeries('Real Estate', [0.24, 0, 0.90, 0, 0]),
+      'Home Loan (Liability)': mkSeries('Home Loan', [0, 0, 0, 0, 0]),
+      'Total Investment': mkSeries('Total Investment', [0, 0, 0, 0, 0])
+    },
+    contribution: {},
+    net_change: { 'Total Change': mkSeries('Total Change', [0, 0, 0, 0, 0]) },
+    returns: { 'Total Growth': mkSeries('Total Growth', [0, 0, 0, 0, 0]) },
+    net_cashflows: { 'Total Change': mkSeries('Total Change', [0, 0, 0, 0, 0]) },
+    pct_returns: { 'Total Return %': mkSeries('Total Return %', [0, 0, 0, 0, 0]) },
+    xirr: { 'Average': mkSeries('Average', [0, 0, 0, 0, 0]) }
+  };
+
+  sandbox.rebuildBreakupFromLedger();
+  // Jun 2026: 0 principal (0.17 interest excluded)
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Home Loan (Liability)'].values[1], 0);
+  // Jul 2026: 2.10 principal (0.73 interest excluded), +0.90 RE self = 3.00 total
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Home Loan (Liability)'].values[2], 2.1);
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Total Investment'].values[2], 3.0);
+  // Aug 2026: 10.00 principal only (0.6649 interest excluded)
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Home Loan (Liability)'].values[3], 10);
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Total Investment'].values[3], 10);
+  // Dec 2026: 0 principal (0.76992 interest excluded)
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Home Loan (Liability)'].values[4], 0);
+  assert.strictEqual(sandbox.breakupSummary.new_investment['Total Investment'].values[4], 0);
+  // getLoanInterestForCol still captures interest accurately for return/XIRR offset
+  assert.strictEqual(Number(sandbox.getLoanInterestForCol(4, dates).toFixed(5)), 0.76992);
 });
 
 console.log(`\n${passed} re-loan-schedule tests passed`);

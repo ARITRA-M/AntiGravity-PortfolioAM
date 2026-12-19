@@ -3342,7 +3342,7 @@ function renderMonthlyOverviewTable() {
   });
   (typeof balances !== 'undefined' ? balances : []).forEach(b => {
     if (b.date < _monthStartStr) return;
-    newInvTotal += (b.contribution || 0);
+    newInvTotal += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
   });
 
   // Apply monthly type filter (All / Stocks / MFs)
@@ -3450,7 +3450,8 @@ function computePortfolioXirr() {
   const flows = [{ date: dates[0], amount: -opening * 100000 }];
   dates.forEach((d, i) => {
     if (i === 0) return;
-    const inv = niTot[i] || 0;
+    const loanInt = typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(i, dates) : 0;
+    const inv = (niTot[i] || 0) + loanInt;
     if (Math.abs(inv) > 1e-4) flows.push({ date: d, amount: -inv * 100000 });
   });
   const terminal = nwTot[nwTot.length - 1] || 0;
@@ -3607,15 +3608,24 @@ function renderNetWorthSnapshotTable(dates, sliceIdx) {
   const ret  = SL(breakupSummary.returns?.['Total Growth']?.values);
   const cls = v => v == null ? '' : (v >= 0 ? 'trend-up' : 'trend-down');
   const fmt = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + ' L';
-  const rows = dates.map((d, i) => ({ d, nw: nwT[i], chg: chg[i], inv: inv[i], ret: ret[i] })).reverse();
-  body.innerHTML = rows.map(r => `
+  const rows = dates.map((d, i) => {
+    const absIdx = sliceIdx + i;
+    const loanInt = typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(absIdx, breakupSummary.dates) : 0;
+    return { d, nw: nwT[i], chg: chg[i], inv: inv[i], ret: ret[i], loanInt };
+  }).reverse();
+  body.innerHTML = rows.map(r => {
+    const netRetHtml = (r.ret != null && r.loanInt > 0.005)
+      ? `<div style="font-size:0.7rem;color:var(--text-muted);font-weight:400;" title="Market return offset by ₹${r.loanInt.toFixed(2)} L home loan interest paid">net of ₹${r.loanInt.toFixed(2)} L loan int: ${fmt(r.ret - r.loanInt)}</div>`
+      : '';
+    return `
     <tr>
       <td>${formatDateString(r.d)}</td>
       <td style="text-align:right; font-weight:600;">${r.nw != null ? '₹' + r.nw.toFixed(2) + ' L' : '—'}</td>
       <td style="text-align:right;" class="${cls(r.chg)}">${fmt(r.chg)}</td>
       <td style="text-align:right;">${r.inv != null ? '₹' + r.inv.toFixed(2) + ' L' : '—'}</td>
-      <td style="text-align:right;" class="${cls(r.ret)}">${fmt(r.ret)}</td>
-    </tr>`).join('');
+      <td style="text-align:right;" class="${cls(r.ret)}">${fmt(r.ret)}${netRetHtml}</td>
+    </tr>`;
+  }).join('');
 }
 
 // Re-render the whole Growth & Benchmark tab for the current common filters.
@@ -3914,12 +3924,12 @@ function _getDynamicHomeLoanSchedule() {
   
   const schedule = [];
   let cumDisbursedSelf = 0;
-  let cumTotalEmi = 0;
-  let cumTotalInterest = 0;
+  let cumPrincipalRepaid = 0;
 
   dates.forEach((d, i) => {
     cumDisbursedSelf += ni['Real Estate (Property)'].values[i] || 0;
-    cumTotalEmi += ni['Home Loan (Liability)'].values[i] || 0;
+    // ni['Home Loan (Liability)'] stores principal repaid only (interest is excluded).
+    cumPrincipalRepaid += Math.max(0, ni['Home Loan (Liability)'].values[i] || 0);
 
     if (d < '2026-04-01') return;
     
@@ -3929,18 +3939,19 @@ function _getDynamicHomeLoanSchedule() {
     
     let histInt = typeof getHistoricalLoanHomeInterest === 'function' ? getHistoricalLoanHomeInterest(d.substring(0,7)) : 0;
     let ledgerSum = 0;
-    if (d > '2026-07-31' && typeof balances !== 'undefined' && balances) {
-      const prevD = i > 0 ? dates[i - 1] : '2026-07-31';
-      const startD = prevD < '2026-07-31' ? '2026-07-31' : prevD;
+    const winEndD = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(d) : d;
+    if (winEndD > '2026-07-31' && typeof balances !== 'undefined' && balances) {
+      const prevWinEndD = i > 0
+        ? ((typeof _endOfMonthStr === 'function') ? _endOfMonthStr(dates[i - 1]) : dates[i - 1])
+        : '2026-07-31';
+      const startD = prevWinEndD < '2026-07-31' ? '2026-07-31' : prevWinEndD;
       ledgerSum = balances
-        .filter(b => b.component === 'LOAN-HOME' && b.date > startD && b.date <= d)
+        .filter(b => b.component === 'LOAN-HOME' && b.date > startD && b.date <= winEndD)
         .reduce((s, b) => s + (b.interest || 0), 0) / 100000;
     }
     const currentMonthInterest = histInt + ledgerSum;
-    cumTotalInterest += currentMonthInterest;
     
-    const totalEmi = cumTotalEmi;
-    const repaymentSelf = totalEmi - cumTotalInterest;
+    const repaymentSelf = +Math.max(0, cumPrincipalRepaid).toFixed(2);
     
     const disbursedBank = +(loanVal + repaymentSelf).toFixed(2);
     const disbursedSelf = +Math.max(0, propVal - disbursedBank).toFixed(2);
@@ -3959,7 +3970,7 @@ function _getDynamicHomeLoanSchedule() {
   const lastIdx = dates.length - 1;
   const lastD = dates[lastIdx];
   const lastDMonthEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(lastD) : lastD;
-  const baseRepaymentSelf = Math.max(0, cumTotalEmi - cumTotalInterest);
+  const baseRepaymentSelf = Math.max(0, cumPrincipalRepaid);
   
   let pendingLoanRepaid = 0, pendingInterest = 0;
   if (typeof balances !== 'undefined' && balances) {
@@ -6538,7 +6549,7 @@ function _patchCurrentBucketFromLedger(buckets, gran, bucketOf) {
     });
     (typeof balances !== 'undefined' ? balances : []).forEach(b => {
       if (b.date > lastWinEnd && b.date <= todayStr) {
-        unbucketedRupees += b.contribution || 0;
+        unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
       }
     });
   }
@@ -7509,15 +7520,14 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
     const vals = niSec[key]?.values;
     if (!vals) return;
     vals.forEach((v, i) => {
-      if (!v) return;
       const isHardcodedRE = key === 'Real Estate (Property)' && dates[i] <= '2026-07-31';
       const isHardcodedLoan = key === 'Home Loan (Liability)' && dates[i] <= '2026-07-31';
+      if (!v && !isHardcodedLoan) return;
       if (eraStart && dates[i] > eraStart && !isHardcodedRE && !isHardcodedLoan) return; // covered by individual ledger rows below
       if (isHardcodedLoan) {
         const histInt = (typeof getHistoricalLoanHomeInterest === 'function') ? getHistoricalLoanHomeInterest(dates[i].substring(0,7)) : 0;
         const interestAmt = histInt * 100000;
-        const totalEmi = Math.abs(v) * 100000;
-        const principalAmt = totalEmi - interestAmt;
+        const principalAmt = Math.abs(v || 0) * 100000;
         
         if (principalAmt >= 0.01) { // Floating point safety
           trades.push({

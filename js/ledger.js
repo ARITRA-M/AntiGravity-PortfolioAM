@@ -951,9 +951,13 @@ function closeMonth(dateStr) {
     }
     const bal = latestBalanceFor(comp, D);
     const value = bal ? bal.value / L : prevVal('net_worth', meta.key); // carry forward if no new entry
-    const newInv = bal && bal.date > prevDate ? (bal.contribution || 0) / L : 0;
+    const rawContrib = bal && bal.date > prevDate ? (bal.contribution || 0) : 0;
+    const newInv = (comp === 'LOAN-HOME' ? Math.max(0, rawContrib) : rawContrib) / L;
     ctx.opaque[comp] = { value, prevValue: prevVal('net_worth', meta.key), newInv };
   });
+  const periodLoanInterest = balances
+    .filter(b => b.component === 'LOAN-HOME' && b.date > prevDate && b.date <= D)
+    .reduce((s, b) => s + Math.max(0, b.interest || 0), 0) / L;
 
   // Total net worth this period (for contribution shares + portfolio XIRR terminal).
   const totalValue = stockValue + mfValue +
@@ -1053,7 +1057,13 @@ function closeMonth(dateStr) {
     const flows = opening > 0 ? [{ date: breakupSummary.dates[0], amount: -opening }] : [];
     breakupSummary.dates.forEach((dt, i) => {
       if (i === 0) return;
-      const inv = invSeries[i] || 0;
+      let inv = invSeries[i] || 0;
+      if (isTotal(e.label)) {
+        const intL = (i === breakupSummary.dates.length - 1)
+          ? periodLoanInterest
+          : (typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(i, breakupSummary.dates) : 0);
+        inv += intL;
+      }
       if (Math.abs(inv) > 1e-6) flows.push({ date: dt, amount: -inv });
     });
     flows.push({ date: D, amount: termVal }); // terminal liquidation value
@@ -1186,10 +1196,10 @@ function getHistoricalREPropNewInv(dateStr) {
 
 function getHistoricalLoanHomeNewInv(dateStr) {
   if (dateStr < '2026-04') return 0;
-  if (dateStr < '2026-05') return 0.09;   // Apr 2026: 9,000
-  if (dateStr < '2026-06') return 0.15;   // May 2026: 15,000
-  if (dateStr < '2026-07') return 0.17;   // Jun 2026: 17,000
-  if (dateStr < '2026-08') return 2.83;   // Jul 2026: 2.10L Principal + 0.73L Interest
+  if (dateStr < '2026-05') return 0.00;   // Apr 2026: interest only (0 principal repaid)
+  if (dateStr < '2026-06') return 0.00;   // May 2026: interest only (0 principal repaid)
+  if (dateStr < '2026-07') return 0.00;   // Jun 2026: interest only (0 principal repaid)
+  if (dateStr < '2026-08') return 2.10;   // Jul 2026: 2.10L Principal repaid (0.73L interest excluded)
   return 0;                               // Aug 2026 onwards (handled by live ledger)
 }
 
@@ -1200,6 +1210,29 @@ function getHistoricalLoanHomeInterest(dateStr) {
   if (dateStr < '2026-07') return 0.17;
   if (dateStr < '2026-08') return 0.73;
   return 0; // Aug 2026 onwards handled by live ledger entries
+}
+
+// Home loan interest paid (in lakhs) attributed to breakup column `colIdx`.
+// Interest is NOT counted as New Investment; it is tracked separately so it
+// can offset returns / XIRR without inflating capital invested.
+function getLoanInterestForCol(colIdx, datesArr) {
+  const ds = datesArr || breakupSummary?.dates || [];
+  if (colIdx < 0 || colIdx >= ds.length) return 0;
+  const d = ds[colIdx];
+  if (d <= '2026-07-31') return getHistoricalLoanHomeInterest(d);
+  const winEnd = ds.map(_endOfMonthStr);
+  const eraStart = (typeof _ledgerEraStart === 'function') ? _ledgerEraStart() : LEDGER_ERA_START_DEFAULT;
+  const firstLedgerIdx = ds.findIndex(dt => dt > eraStart);
+  const colFor = (date) => {
+    if (date > winEnd[ds.length - 1]) return -1;
+    for (let k = Math.max(0, firstLedgerIdx); k < ds.length; k++) {
+      if (date <= winEnd[k]) return k;
+    }
+    return -1;
+  };
+  return (balances || [])
+    .filter(b => b.component === 'LOAN-HOME' && b.date > '2026-07-31' && colFor(b.date) === colIdx)
+    .reduce((s, b) => s + Math.max(0, b.interest || 0), 0) / 1e5;
 }
 
 function ensureBreakupComponent(key, label, initialVal = 0, valueFn = null, newInvFn = null) {
@@ -1391,7 +1424,7 @@ function rebuildBreakupFromLedger() {
 
       let newInv = balances
         .filter(b => b.component === comp && colFor(b.date) === i)
-        .reduce((s, b) => s + (comp === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0)) + (comp === 'LOAN-HOME' ? (b.interest || 0) : 0), 0) / L;
+        .reduce((s, b) => s + (comp === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0)), 0) / L;
 
       if (dates[i] <= '2026-08-31' && comp === 'RE-PROP') {
         value = getHistoricalREPropValue(dates[i]);
@@ -1476,8 +1509,9 @@ function rebuildBreakupFromLedger() {
         if (!invSeries || !nwSeries) return;
         const opening = nwSeries[0] || 0;
         const flows = opening > 0 ? [{ date: dates[0], amount: -opening }] : [];
+        const addLoanInt = isTotal(e.label);
         for (let j = 1; j <= i; j++) {
-          const inv = invSeries[j] || 0;
+          const inv = (invSeries[j] || 0) + (addLoanInt ? getLoanInterestForCol(j, dates) : 0);
           if (Math.abs(inv) > 1e-6) flows.push({ date: dates[j], amount: -inv });
         }
         flows.push({ date: dates[i], amount: nwSeries[i] });
