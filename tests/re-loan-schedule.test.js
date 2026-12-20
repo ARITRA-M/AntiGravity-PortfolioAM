@@ -235,5 +235,52 @@ test('Loan interest is excluded from New Investment in historical and live ledge
   assert.strictEqual(Number(sandbox.getLoanInterestForCol(4, dates).toFixed(5)), 0.76992);
 });
 
+test('Growth & Benchmark live overlay matches Periodic Performance CM* values', () => {
+  const localToday = sandbox.localDateStr();
+  const ym = localToday.slice(0, 7);
+  const prevYmDate = '2026-11-01';
+  const curMonthDate = ym + '-01';
+  sandbox.breakupSummary = {
+    dates: [prevYmDate, curMonthDate],
+    net_worth: {
+      'Stocks (Equity)': { label: 'Stocks', values: [100, 105] },
+      'Mutual Funds (Equity)': { label: 'Mutual Funds', values: [50, 52] },
+      'Total': { label: 'Total', values: [371.52, 389.63] }
+    },
+    new_investment: {
+      'Stocks (Equity)': { label: 'Stocks', values: [1, 1] },
+      'Mutual Funds (Equity)': { label: 'Mutual Funds', values: [1, 1.12] },
+      'Total Investment': { label: 'Total Investment', values: [2.20, 2.12] }
+    }
+  };
+  sandbox.portfolioSummary = { total_net_worth_lakhs: 390.37, cumulative_investment_history: [2.20, 4.32] };
+  vm.runInContext(`
+    transactions = [];
+    balances = [{ id: 'li1', date: '${curMonthDate}', component: 'LOAN-HOME', value: -12489339, contribution: 0, interest: 76992 }];
+  `, sandbox);
+
+  const fnMatch = appJs.match(/function _getCurrentMonthLiveOverlay\(\) \{[\s\S]*?\n\}/);
+  const patchMatch = appJs.match(/function _patchCurrentBucketFromLedger[\s\S]*?\n\}/);
+  const buildMatch = appJs.match(/function _buildPeriodBuckets[\s\S]*?\n\}/);
+  const helperMatch = appJs.match(/function _computeLiveNetWorthComponents\(\) \{[\s\S]*?\n\}/);
+  sandbox.latestEquity = [];
+  sandbox.latestMf = [];
+  sandbox._liveOpaqueLakhs = () => 0;
+  sandbox.isGoldHolding = () => false;
+  vm.runInContext(helperMatch[0], sandbox);
+  vm.runInContext(fnMatch[0], sandbox);
+  vm.runInContext(patchMatch[0], sandbox);
+  vm.runInContext(buildMatch[0], sandbox);
+
+  const overlay = sandbox._getCurrentMonthLiveOverlay();
+  const buckets = sandbox._buildPeriodBuckets('M');
+  const cm = buckets[buckets.length - 1];
+  assert.ok(overlay, 'current month live overlay should be active');
+  assert.strictEqual(Number(overlay.closeNW.toFixed(2)), Number(cm.closeNW.toFixed(2)));
+  assert.strictEqual(Number(overlay.deltaNW.toFixed(2)), Number(cm.deltaNW.toFixed(2)));
+  assert.strictEqual(Number(overlay.newInv.toFixed(2)), Number(cm.newInv.toFixed(2)));
+  assert.strictEqual(Number(overlay.mktRet.toFixed(2)), Number(cm.mktRet.toFixed(2)));
+});
+
 console.log(`\n${passed} re-loan-schedule tests passed`);
 

@@ -1216,6 +1216,54 @@ function saveDynamicMetadata() {
 }
 loadDynamicMetadata();
 
+function _computeLiveNetWorthComponents() {
+  const nonGoldEquity = latestEquity.filter(s => !isGoldHolding(s));
+  const goldEquity    = latestEquity.filter(isGoldHolding);
+
+  const liveStockLakhs = nonGoldEquity.reduce((s, h) => s + h.qty * h.ltp, 0) / 100000;
+  const liveGoldLakhs  = goldEquity.reduce((s, h) => s + h.qty * h.ltp, 0) / 100000;
+  const liveMfLakhs    = latestMf.reduce((s, h) => s + h.qty * h.price, 0) / 100000;
+  const liveNpsE       = _liveOpaqueLakhs('NPS-E');
+  const liveNpsC       = _liveOpaqueLakhs('NPS-C');
+  const liveNpsG       = _liveOpaqueLakhs('NPS-G');
+  const livePf         = _liveOpaqueLakhs('PF');
+  const livePpf        = _liveOpaqueLakhs('PPF');
+  const liveBonds      = _liveOpaqueLakhs('Bonds');
+  const liveCash       = _liveOpaqueLakhs('Cash');
+  const liveCrypto     = _liveOpaqueLakhs('Crypto');
+  const liveReProp     = _liveOpaqueLakhs('RE-PROP') || 130.64;
+  const liveLoanHome   = _liveOpaqueLakhs('LOAN-HOME') || -116.90;
+
+  const liveTotalLakhs = liveStockLakhs + liveMfLakhs + liveGoldLakhs +
+    liveNpsE + liveNpsC + liveNpsG + livePf + livePpf + liveBonds + liveCash + liveCrypto +
+    liveReProp + liveLoanHome;
+
+  return {
+    'Stocks (Equity)': liveStockLakhs,
+    'Mutual Funds (Equity)': liveMfLakhs,
+    'Gold (Gold)': liveGoldLakhs,
+    'NPS E (Equity)': liveNpsE,
+    'NPS C (Debt)': liveNpsC,
+    'NPS G (Debt)': liveNpsG,
+    'PF (Debt)': livePf,
+    'PPF (Debt)': livePpf,
+    'Bonds (Debt)': liveBonds,
+    'Cash (Liquid)': liveCash,
+    'Crypto (Alternate)': liveCrypto,
+    'Real Estate (Property)': liveReProp,
+    'Home Loan (Liability)': liveLoanHome,
+    'Total': liveTotalLakhs,
+    _summary: {
+      total: liveTotalLakhs,
+      equity: liveStockLakhs + liveMfLakhs + liveNpsE,
+      debt: liveNpsC + liveNpsG + livePf + livePpf + liveBonds,
+      gold: liveGoldLakhs,
+      liquid: liveCash,
+      alternate: liveCrypto + liveReProp + liveLoanHome,
+    },
+  };
+}
+
 function recomputePortfolioFromLiveData() {
   if (!uploadedSnapshot) initializeLiveBaseline();
 
@@ -1224,41 +1272,15 @@ function recomputePortfolioFromLiveData() {
   latestEquity.forEach(s => { s.thisMonthGain = (s.ltp   - (s.basePrice ?? 0)) * s.qty; });
   latestMf.forEach(f =>    { f.thisMonthGain = (f.price - (f.basePrice ?? 0)) * f.qty; });
 
-  // Net worth = Σ(qty × ltp) across ALL current holdings.
-  // Reconciliation gaps have been removed to perfectly match real-time demat values.
-  const nonGoldEquity = latestEquity.filter(s => !isGoldHolding(s));
-  const goldEquity    = latestEquity.filter(isGoldHolding);
+  const live = _computeLiveNetWorthComponents();
+  const liveTotalLakhs = live.Total;
 
-  let liveStockLakhs = nonGoldEquity.reduce((s, h) => s + h.qty * h.ltp, 0) / 100000;
-  let liveGoldLakhs  = goldEquity.reduce((s, h) => s + h.qty * h.ltp, 0) / 100000;
-  let liveMfLakhs    = latestMf.reduce((s, h) => s + h.qty * h.price, 0) / 100000;
-  // Live-override opaque (non-tradeable, non-gold) components from balance entries
-  // recorded after the frozen base but not yet folded in via Close Period — so a
-  // new PF/NPS/PPF/Bonds/Cash/Crypto entry shows up immediately instead of waiting
-  // for a month close (closeMonth() already reads these the same way).
-  const _fbBaseDate = (typeof frozenBase !== 'undefined' && frozenBase) ? frozenBase.baseDate : '';
-  const _todayStr = localDateStr();
-  const liveNpsE  = _liveOpaqueLakhs('NPS-E');
-  const liveNpsC  = _liveOpaqueLakhs('NPS-C');
-  const liveNpsG  = _liveOpaqueLakhs('NPS-G');
-  const livePf    = _liveOpaqueLakhs('PF');
-  const livePpf   = _liveOpaqueLakhs('PPF');
-  const liveBonds = _liveOpaqueLakhs('Bonds');
-  const liveCash  = _liveOpaqueLakhs('Cash');
-  const liveCrypto = _liveOpaqueLakhs('Crypto');
-  const liveReProp = _liveOpaqueLakhs('RE-PROP') || 130.64;
-  const liveLoanHome = _liveOpaqueLakhs('LOAN-HOME') || -116.90;
-
-  const liveTotalLakhs = liveStockLakhs + liveMfLakhs + liveGoldLakhs +
-    liveNpsE + liveNpsC + liveNpsG + livePf + livePpf + liveBonds + liveCash + liveCrypto +
-    liveReProp + liveLoanHome;
-
-  portfolioSummary.total_net_worth_lakhs = liveTotalLakhs;
-  portfolioSummary.equity_lakhs = liveStockLakhs + liveMfLakhs + liveNpsE;
-  portfolioSummary.debt_lakhs = liveNpsC + liveNpsG + livePf + livePpf + liveBonds;
-  portfolioSummary.gold_lakhs = liveGoldLakhs;
-  portfolioSummary.liquid_lakhs = liveCash;
-  portfolioSummary.alternate_lakhs = liveCrypto + liveReProp + liveLoanHome;
+  portfolioSummary.total_net_worth_lakhs = live._summary.total;
+  portfolioSummary.equity_lakhs = live._summary.equity;
+  portfolioSummary.debt_lakhs = live._summary.debt;
+  portfolioSummary.gold_lakhs = live._summary.gold;
+  portfolioSummary.liquid_lakhs = live._summary.liquid;
+  portfolioSummary.alternate_lakhs = live._summary.alternate;
   portfolioSummary.allocation_pct = recomputeAllocation(portfolioSummary);
   // Resync cumulative_investment_history from the CURRENT breakupSummary. The
   // committed data/portfolio_summary.json is a point-in-time snapshot — after any
@@ -1280,20 +1302,14 @@ function recomputePortfolioFromLiveData() {
   // commit persists that corruption, desyncing breakup from frozenBase. Only mutate
   // a genuine post-base (closed-period) column. The live net worth is always shown
   // via portfolioSummary.total_net_worth_lakhs (set above), independent of this.
+  const _fbBaseDate = (typeof frozenBase !== 'undefined' && frozenBase) ? frozenBase.baseDate : '';
   const _lastBreakupDate = (breakupSummary.dates || []).slice(-1)[0] || '';
   if (!_fbBaseDate || _lastBreakupDate > _fbBaseDate) {
-    setLatestSectionValue(breakupSummary.net_worth, 'Stocks (Equity)', liveStockLakhs);
-    setLatestSectionValue(breakupSummary.net_worth, 'Mutual Funds (Equity)', liveMfLakhs);
-    setLatestSectionValue(breakupSummary.net_worth, 'Gold (Gold)', liveGoldLakhs);
-    setLatestSectionValue(breakupSummary.net_worth, 'NPS E (Equity)', liveNpsE);
-    setLatestSectionValue(breakupSummary.net_worth, 'NPS C (Debt)', liveNpsC);
-    setLatestSectionValue(breakupSummary.net_worth, 'NPS G (Debt)', liveNpsG);
-    setLatestSectionValue(breakupSummary.net_worth, 'PF (Debt)', livePf);
-    setLatestSectionValue(breakupSummary.net_worth, 'PPF (Debt)', livePpf);
-    setLatestSectionValue(breakupSummary.net_worth, 'Bonds (Debt)', liveBonds);
-    setLatestSectionValue(breakupSummary.net_worth, 'Cash (Liquid)', liveCash);
-    setLatestSectionValue(breakupSummary.net_worth, 'Crypto (Alternate)', liveCrypto);
-    setLatestSectionValue(breakupSummary.net_worth, 'Total', liveTotalLakhs);
+    Object.keys(live).forEach(k => {
+      if (k !== '_summary' && k !== 'Real Estate (Property)' && k !== 'Home Loan (Liability)') {
+        setLatestSectionValue(breakupSummary.net_worth, k, live[k]);
+      }
+    });
   }
   // autoCloseMonthIfNeeded is intentionally NOT called here — recomputePortfolioFromLiveData
   // is a pure computation function that runs multiple times per session. Side-effecting a
@@ -1425,6 +1441,8 @@ function refreshAllTabs() {
         if (tabId === 'stocks') reapplyStocksView();
         else if (tabId === 'mfs') reapplyMfsView();
         else if (tabId === 'overview') { renderDailyOverviewTable(); renderMonthlyOverviewTable(); }
+        else if (tabId === 'growth') initGrowthTab();
+        else if (tabId === 'monthly') initMonthlyTab();
       } catch (e) { console.error('refreshAllTabs re-render failed:', e); }
     }
   }
@@ -3574,17 +3592,72 @@ function growthSliceIdx() {
   }
 }
 
+// Read-only live display overlay for the current in-progress calendar month so
+// Growth & Benchmark matches Periodic Performance (CM*) and the top Net Worth
+// KPI card without mutating breakupSummary or frozenBase.
+function _getCurrentMonthLiveOverlay() {
+  const dates = breakupSummary?.dates || [];
+  const n = dates.length;
+  if (!n || typeof portfolioSummary === 'undefined' || portfolioSummary?.total_net_worth_lakhs == null) return null;
+  const todayStr = (typeof localDateStr === 'function') ? localDateStr() : '';
+  const lastDate = dates[n - 1];
+  if (!todayStr || lastDate.slice(0, 7) !== todayStr.slice(0, 7)) return null;
+
+  const live = (typeof latestEquity !== 'undefined' && Array.isArray(latestEquity) && Array.isArray(latestMf))
+    ? _computeLiveNetWorthComponents()
+    : null;
+  const closeNW = portfolioSummary.total_net_worth_lakhs;
+  const prevNW = n >= 2 ? (breakupSummary.net_worth['Total']?.values[n - 2] ?? closeNW) : closeNW;
+
+  const lastWinEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(lastDate) : '';
+  let unbucketedRupees = 0;
+  let unbucketedLoanInt = 0;
+  if (lastWinEnd) {
+    (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
+      if (t.date > lastWinEnd && t.date <= todayStr) {
+        unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
+      }
+    });
+    (typeof balances !== 'undefined' ? balances : []).forEach(b => {
+      if (b.date > lastWinEnd && b.date <= todayStr) {
+        unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
+        if (b.component === 'LOAN-HOME') unbucketedLoanInt += Math.max(0, b.interest || 0);
+      }
+    });
+  }
+
+  const baseInv = breakupSummary.new_investment?.['Total Investment']?.values[n - 1] ?? 0;
+  const newInv = baseInv + (unbucketedRupees / 100000);
+  const deltaNW = closeNW - prevNW;
+  const mktRet = deltaNW - newInv;
+  const baseLoanInt = typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(n - 1, dates) : 0;
+  const loanInt = baseLoanInt + (unbucketedLoanInt / 100000);
+
+  return { lastIdx: n - 1, closeNW, deltaNW, newInv, mktRet, loanInt, live };
+}
+
 // Valuation + cumulative-capital-invested series for the capital-vs-valuation chart,
 // by asset type. Cumulative invested = running sum of monthly new investment.
 function _capValSeries(assetType) {
   const nw = breakupSummary.net_worth, ni = breakupSummary.new_investment;
   const cumsum = arr => { let s = 0; return (arr || []).map(v => (s += (v || 0))); };
-  if (assetType === 'stocks')
-    return { val: nw['Stocks (Equity)'].values, cumInv: cumsum(ni['Stocks (Equity)'].values), label: 'Stocks' };
-  if (assetType === 'mfs')
-    return { val: nw['Mutual Funds (Equity)'].values, cumInv: cumsum(ni['Mutual Funds (Equity)'].values), label: 'Mutual Funds' };
+  const overlay = _getCurrentMonthLiveOverlay();
+  const patchLast = (arr, liveVal) => {
+    const out = (arr || []).slice();
+    if (overlay && liveVal != null && out.length) out[out.length - 1] = liveVal;
+    return out;
+  };
+  if (assetType === 'stocks') {
+    const val = patchLast(nw['Stocks (Equity)'].values, overlay?.live?.['Stocks (Equity)']);
+    return { val, cumInv: cumsum(ni['Stocks (Equity)'].values), label: 'Stocks' };
+  }
+  if (assetType === 'mfs') {
+    const val = patchLast(nw['Mutual Funds (Equity)'].values, overlay?.live?.['Mutual Funds (Equity)']);
+    return { val, cumInv: cumsum(ni['Mutual Funds (Equity)'].values), label: 'Mutual Funds' };
+  }
   if (assetType === 'combined') {
-    const st = nw['Stocks (Equity)'].values, mf = nw['Mutual Funds (Equity)'].values;
+    const st = patchLast(nw['Stocks (Equity)'].values, overlay?.live?.['Stocks (Equity)']);
+    const mf = patchLast(nw['Mutual Funds (Equity)'].values, overlay?.live?.['Mutual Funds (Equity)']);
     const stI = ni['Stocks (Equity)'].values, mfI = ni['Mutual Funds (Equity)'].values;
     return {
       val: st.map((v, i) => (v || 0) + (mf[i] || 0)),
@@ -3592,8 +3665,9 @@ function _capValSeries(assetType) {
       label: 'Stocks + MFs'
     };
   }
-  // total — keep the precomputed cumulative_investment_history for exact parity.
-  return { val: nw['Total'].values, cumInv: (portfolioSummary.cumulative_investment_history || []).slice(), label: 'Total Portfolio' };
+  // total — keep the precomputed cumulative_investment_history for exact parity, with live current-month NW.
+  const val = patchLast(nw['Total'].values, overlay?.closeNW);
+  return { val, cumInv: (portfolioSummary.cumulative_investment_history || []).slice(), label: 'Total Portfolio' };
 }
 
 // Data table under the Net Worth Progression chart — the exact values per
@@ -3606,20 +3680,32 @@ function renderNetWorthSnapshotTable(dates, sliceIdx) {
   const chg  = SL(breakupSummary.net_change?.['Total Change']?.values);
   const inv  = SL(breakupSummary.new_investment?.['Total Investment']?.values);
   const ret  = SL(breakupSummary.returns?.['Total Growth']?.values);
+  const overlay = _getCurrentMonthLiveOverlay();
   const cls = v => v == null ? '' : (v >= 0 ? 'trend-up' : 'trend-down');
   const fmt = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + ' L';
   const rows = dates.map((d, i) => {
     const absIdx = sliceIdx + i;
-    const loanInt = typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(absIdx, breakupSummary.dates) : 0;
-    return { d, nw: nwT[i], chg: chg[i], inv: inv[i], ret: ret[i], loanInt };
+    const isLiveCur = !!(overlay && absIdx === overlay.lastIdx);
+    const loanInt = isLiveCur
+      ? overlay.loanInt
+      : (typeof getLoanInterestForCol === 'function' ? getLoanInterestForCol(absIdx, breakupSummary.dates) : 0);
+    return {
+      d,
+      isLiveCur,
+      nw: isLiveCur ? overlay.closeNW : nwT[i],
+      chg: isLiveCur ? overlay.deltaNW : chg[i],
+      inv: isLiveCur ? overlay.newInv : inv[i],
+      ret: isLiveCur ? overlay.mktRet : ret[i],
+      loanInt,
+    };
   }).reverse();
   body.innerHTML = rows.map(r => {
     const netRetHtml = (r.ret != null && r.loanInt > 0.005)
-      ? `<div style="font-size:0.7rem;color:var(--text-muted);font-weight:400;" title="Market return offset by ₹${r.loanInt.toFixed(2)} L home loan interest paid">net of ₹${r.loanInt.toFixed(2)} L loan int: ${fmt(r.ret - r.loanInt)}</div>`
+      ? `<div style="font-size:0.7rem;color:var(--text-muted);font-weight:400;" title="Market Return (${fmt(r.ret)}) + New Investment (₹${(r.inv ?? 0).toFixed(2)} L) = Change (${fmt(r.chg)}). ₹${r.loanInt.toFixed(2)} L home loan interest was paid separately from external income.">after ₹${r.loanInt.toFixed(2)} L loan int (paid externally): ${fmt(r.ret - r.loanInt)}</div>`
       : '';
     return `
     <tr>
-      <td>${formatDateString(r.d)}</td>
+      <td>${formatDateString(r.d)}${r.isLiveCur ? '<span style="color:var(--text-muted);font-size:0.75rem;"> (live)</span>' : ''}</td>
       <td style="text-align:right; font-weight:600;">${r.nw != null ? '₹' + r.nw.toFixed(2) + ' L' : '—'}</td>
       <td style="text-align:right;" class="${cls(r.chg)}">${fmt(r.chg)}</td>
       <td style="text-align:right;">${r.inv != null ? '₹' + r.inv.toFixed(2) + ' L' : '—'}</td>
@@ -3648,10 +3734,14 @@ function initGrowthTab() {
   const nwSec = breakupSummary.net_worth;
   const nwDatasets = [];
 
+  const liveOverlay = _getCurrentMonthLiveOverlay();
   Object.keys(nwSec).forEach(key => {
     if (key !== 'Total') {
       const label = nwSec[key].label;
       const vals = SL(nwSec[key].values);
+      if (liveOverlay?.live && liveOverlay.live[key] != null && vals.length && (sliceIdx + vals.length - 1) === liveOverlay.lastIdx) {
+        vals[vals.length - 1] = liveOverlay.live[key];
+      }
 
       nwDatasets.push({
         label: label,
