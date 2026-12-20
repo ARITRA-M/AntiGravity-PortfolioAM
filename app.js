@@ -7590,7 +7590,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
           trades.push({
             date: curr.date, instrument: symbol, type: 'BUY',
             quantity: qty, price: curr.ltp, total: curr.invested - prev.invested,
-            category: stock.sector || 'Equity', closed: true,
+            category: 'Stocks', assetCategory: 'Stocks', closed: true,
           });
         }
       }
@@ -7599,7 +7599,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         trades.push({
           date: curr.date, instrument: symbol, type: 'SELL',
           quantity: sellQty, price: curr.ltp, total: sellQty * curr.ltp,
-          category: stock.sector || 'Equity', closed: true,
+          category: 'Stocks', assetCategory: 'Stocks', closed: true,
         });
       }
     }
@@ -7619,7 +7619,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
           trades.push({
             date: curr.date, instrument: label, type: 'BUY',
             quantity: qty, price: curr.ltp, total: curr.invested - prev.invested,
-            category: 'Mutual Fund', closed: true,
+            category: 'Mutual Funds', assetCategory: 'Mutual Funds', closed: true,
           });
         }
       }
@@ -7628,29 +7628,32 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         trades.push({
           date: curr.date, instrument: label, type: 'SELL',
           quantity: sellQty, price: curr.ltp, total: sellQty * curr.ltp,
-          category: 'Mutual Fund', closed: true,
+          category: 'Mutual Funds', assetCategory: 'Mutual Funds', closed: true,
         });
       }
     }
   });
 
-  // Historical (pre-ledger) contributions for non-tradeable components (Gold,
-  // NPS, PF, PPF, Bonds, Cash, Crypto), from the breakup new_investment series.
-  const COMP_META = {
-    'Gold (Gold)':        { label: 'Gold',   category: 'Gold',      assetCategory: 'Gold' },
-    'NPS E (Equity)':     { label: 'NPS E',  category: 'Equity',    assetCategory: 'NPS' },
-    'NPS C (Debt)':       { label: 'NPS C',  category: 'Debt',      assetCategory: 'NPS' },
-    'NPS G (Debt)':       { label: 'NPS G',  category: 'Debt',      assetCategory: 'NPS' },
-    'PF (Debt)':          { label: 'PF',     category: 'Debt',      assetCategory: 'PF' },
-    'PPF (Debt)':         { label: 'PPF',    category: 'Debt',      assetCategory: 'PPF' },
-    'Bonds (Debt)':       { label: 'Bonds',  category: 'Debt',      assetCategory: 'Bonds' },
-    'Cash (Liquid)':      { label: 'Cash',   category: 'Liquid',    assetCategory: 'Cash' },
-    'Crypto (Alternate)': { label: 'Crypto', category: 'Alternate', assetCategory: 'Crypto' },
-    'Real Estate (Property)': { label: 'Real Estate', category: 'Real Estate', assetCategory: 'Real Estate' },
-    'Home Loan (Liability)': { label: 'Home Loan', category: 'Real Estate', assetCategory: 'Home Loan' },
+  // Canonical portfolio categories shared across pre-ledger breakup rows,
+  // ledger entries, monthly returns, and the Category column + filter dropdown.
+  const BREAKUP_META = {
+    'Stocks (Equity)':        { label: 'Stocks',       category: 'Stocks',       returnsOnly: true },
+    'Mutual Funds (Equity)':  { label: 'Mutual Funds', category: 'Mutual Funds', returnsOnly: true },
+    'Gold (Gold)':            { label: 'Gold',         category: 'Gold' },
+    'NPS E (Equity)':         { label: 'NPS E',        category: 'NPS' },
+    'NPS C (Debt)':           { label: 'NPS C',        category: 'NPS' },
+    'NPS G (Debt)':           { label: 'NPS G',        category: 'NPS' },
+    'PF (Debt)':              { label: 'PF',           category: 'PF' },
+    'PPF (Debt)':             { label: 'PPF',          category: 'PPF' },
+    'Bonds (Debt)':           { label: 'Bonds',        category: 'Bonds' },
+    'Cash (Liquid)':          { label: 'Cash',         category: 'Cash' },
+    'Crypto (Alternate)':     { label: 'Crypto',       category: 'Crypto' },
+    'Real Estate (Property)': { label: 'Real Estate',  category: 'Real Estate' },
+    'Home Loan (Liability)':  { label: 'Home Loan',    category: 'Home Loan' },
   };
   const niSec = breakupSummary.new_investment || {};
-  Object.entries(COMP_META).forEach(([key, meta]) => {
+  Object.entries(BREAKUP_META).forEach(([key, meta]) => {
+    if (meta.returnsOnly) return;
     const vals = niSec[key]?.values;
     if (!vals) return;
     vals.forEach((v, i) => {
@@ -7668,7 +7671,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
             date: dates[i], instrument: meta.label + ' — Principal',
             type: v >= 0 ? 'CONTRIBUTION' : 'WITHDRAWAL',
             quantity: null, price: null, total: principalAmt,
-            category: meta.category, assetCategory: meta.assetCategory, closed: true,
+            category: meta.category, assetCategory: meta.category, closed: true,
           });
         }
         if (interestAmt >= 0.01) {
@@ -7676,7 +7679,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
             date: dates[i], instrument: meta.label + ' — Interest',
             type: 'INTEREST',
             quantity: null, price: null, total: interestAmt,
-            category: meta.category, assetCategory: meta.assetCategory, closed: true,
+            category: meta.category, assetCategory: meta.category, closed: true,
           });
         }
         return;
@@ -7686,7 +7689,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         date: dates[i], instrument: meta.label,
         type: v >= 0 ? 'CONTRIBUTION' : 'WITHDRAWAL',
         quantity: null, price: null, total: Math.abs(v) * 100000,
-        category: meta.category, assetCategory: meta.assetCategory, closed: true,
+        category: meta.category, assetCategory: meta.category, closed: true,
       });
     });
   });
@@ -7694,32 +7697,31 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
   // ── Every ledger entry, individually — this is what replaces the separate
   // Ledger view. Each row carries its id/kind so it can be edited or deleted
   // right here, plus a live Closed/Pending status. ──
-  const _catAcFor = (code) => ({
-    cat: /Debt|PF|PPF|Bonds|NPS-C|NPS-G/.test(code) ? 'Debt'
-       : /Gold/.test(code) ? 'Gold' : /Cash/.test(code) ? 'Liquid'
-       : /Crypto/.test(code) ? 'Alternate' : /RE-PROP|LOAN-HOME/.test(code) ? 'Real Estate' : 'Equity',
-    ac: /NPS/.test(code) ? 'NPS' : /PPF/.test(code) ? 'PPF' : /PF/.test(code) ? 'PF'
-      : /Bonds/.test(code) ? 'Bonds' : /Gold/.test(code) ? 'Gold'
-      : /Cash/.test(code) ? 'Cash' : /Crypto/.test(code) ? 'Crypto'
-      : /RE-PROP/.test(code) ? 'Real Estate' : /LOAN-HOME/.test(code) ? 'Home Loan' : 'NPS',
-  });
+  const LEDGER_COMPONENT_CATEGORY = {
+    'NPS-E': 'NPS', 'NPS-C': 'NPS', 'NPS-G': 'NPS',
+    'PF': 'PF', 'PPF': 'PPF', 'Bonds': 'Bonds',
+    'Gold': 'Gold', 'Cash': 'Cash', 'Crypto': 'Crypto',
+    'RE-PROP': 'Real Estate', 'LOAN-HOME': 'Home Loan',
+  };
+  const _catForComponent = (code) => LEDGER_COMPONENT_CATEGORY[code] || code || 'Other';
   const _fbBaseDateForLog = (typeof frozenBase !== 'undefined' && frozenBase) ? frozenBase.baseDate : null;
 
   (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
     const folded = (typeof _isTxnFolded === 'function') ? _isTxnFolded(t, _fbBaseDateForLog) : (t.date <= _fbBaseDateForLog);
     const typeLabel = t.type === 'split' ? 'SPLIT' : t.type === 'bonus' ? 'BONUS' : t.type === 'sell' ? 'SELL' : 'BUY';
     const isMf = t.assetClass === 'mf';
+    const unifiedCat = isMf ? 'Mutual Funds' : 'Stocks';
     trades.push({
       date: t.date, instrument: t.instrument, type: typeLabel,
       quantity: t.qty, price: t.price, total: t.amount,
-      category: isMf ? 'Mutual Fund' : (t.category || 'Equity'),
-      assetCategory: isMf ? 'Mutual Funds' : 'Stocks',
+      category: unifiedCat,
+      assetCategory: unifiedCat,
       closed: folded, id: t.id, kind: 'txn',
     });
   });
   (typeof balances !== 'undefined' ? balances : []).forEach(b => {
     const folded = !!(_fbBaseDateForLog && b.date <= _fbBaseDateForLog);
-    const { cat, ac } = _catAcFor(b.component);
+    const cat = _catForComponent(b.component);
     const lbl = b.component.replace('-', ' ');
     let hasPushed = false;
     if (b.contribution) {
@@ -7727,7 +7729,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         date: b.date, instrument: lbl + (b.component === 'LOAN-HOME' ? ' — Principal' : ''),
         type: b.contribution >= 0 ? 'CONTRIBUTION' : 'WITHDRAWAL',
         quantity: null, price: null, total: Math.abs(b.contribution),
-        category: cat, assetCategory: ac, closed: folded, id: b.id, kind: 'bal',
+        category: cat, assetCategory: cat, closed: folded, id: b.id, kind: 'bal',
       });
       hasPushed = true;
     }
@@ -7736,7 +7738,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         date: b.date, instrument: lbl + ' — Interest',
         type: 'INTEREST',
         quantity: null, price: null, total: Math.abs(b.interest),
-        category: cat, assetCategory: ac, closed: folded, id: b.id, kind: 'bal',
+        category: cat, assetCategory: cat, closed: folded, id: b.id, kind: 'bal',
       });
       hasPushed = true;
     }
@@ -7745,7 +7747,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         date: b.date, instrument: lbl + ' — Loan Disbursement',
         type: 'UPDATE',
         quantity: null, price: null, total: Math.abs(b.disbursement),
-        category: cat, assetCategory: ac, closed: folded, id: b.id, kind: 'bal',
+        category: cat, assetCategory: cat, closed: folded, id: b.id, kind: 'bal',
       });
       hasPushed = true;
     }
@@ -7754,7 +7756,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         date: b.date, instrument: lbl + (b.component === 'LOAN-HOME' ? ' — Outstanding Balance' : ' — Valuation Update'),
         type: 'UPDATE',
         quantity: null, price: null, total: Math.abs(b.value),
-        category: cat, assetCategory: ac, closed: folded, id: b.id, kind: 'bal',
+        category: cat, assetCategory: cat, closed: folded, id: b.id, kind: 'bal',
       });
     }
   });
@@ -7763,40 +7765,20 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
   // (Net Change − New Investment), straight from breakupSummary.returns. That series
   // already spans every period since the start of tracking (Excel-era history AND
   // every Close Period since), so this covers the full history automatically.
-  const RETURN_META = {
-    'Stocks (Equity)':    { label: 'Stocks',   category: 'Equity',    assetCategory: 'Stocks' },
-    'Mutual Funds (Equity)': { label: 'Mutual Funds', category: 'Equity', assetCategory: 'Mutual Funds' },
-    'Gold (Gold)':        { label: 'Gold',     category: 'Gold',      assetCategory: 'Gold' },
-    'NPS E (Equity)':     { label: 'NPS E',    category: 'Equity',    assetCategory: 'NPS' },
-    'NPS C (Debt)':       { label: 'NPS C',    category: 'Debt',      assetCategory: 'NPS' },
-    'NPS G (Debt)':       { label: 'NPS G',    category: 'Debt',      assetCategory: 'NPS' },
-    'PF (Debt)':          { label: 'PF',       category: 'Debt',      assetCategory: 'PF' },
-    'PPF (Debt)':         { label: 'PPF',      category: 'Debt',      assetCategory: 'PPF' },
-    'Bonds (Debt)':       { label: 'Bonds',    category: 'Debt',      assetCategory: 'Bonds' },
-    'Cash (Liquid)':      { label: 'Cash',     category: 'Liquid',    assetCategory: 'Cash' },
-    'Crypto (Alternate)': { label: 'Crypto',   category: 'Alternate', assetCategory: 'Crypto' },
-    'Real Estate (Property)': { label: 'Real Estate', category: 'Real Estate', assetCategory: 'Real Estate' },
-    'Home Loan (Liability)': { label: 'Home Loan', category: 'Real Estate', assetCategory: 'Home Loan' },
-  };
   const returnsSec = breakupSummary.returns || {};
-  Object.entries(RETURN_META).forEach(([key, meta]) => {
+  Object.entries(BREAKUP_META).forEach(([key, meta]) => {
     const vals = returnsSec[key]?.values;
     if (!vals) return;
     vals.forEach((v, i) => {
       if (!v) return; // only periods with a nonzero return
-      const isLiability = meta.assetCategory === 'Home Loan' || meta.label.includes('Loan');
+      const isLiability = meta.category === 'Home Loan' || meta.label.includes('Loan');
       const suffix = isLiability ? 'Monthly Interest' : 'Monthly Return';
       trades.push({
         date: dates[i], instrument: `${meta.label} — ${suffix}`,
         type: 'RETURN', quantity: null, price: null, total: Math.abs(v) * 100000,
-        category: meta.category, assetCategory: meta.assetCategory, isLoss: v < 0,
+        category: meta.category, assetCategory: meta.category, isLoss: v < 0,
       });
     });
-  });
-
-  // Tag existing stock/MF trades with a coarse asset category for filtering.
-  trades.forEach(t => {
-    if (!t.assetCategory) t.assetCategory = (t.category === 'Mutual Fund') ? 'Mutual Funds' : 'Stocks';
   });
 
   // Sort by date (newest first)
@@ -7809,19 +7791,47 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
   const endDate = (endIndex >= dates.length - 1) ? '9999-12-31' : dates[endIndex];
   let filteredTrades = trades.filter(t => t.date > startDate && t.date <= endDate);
 
-  // Populate the category filter dropdown from the categories actually present.
+  // Sync the type filter dropdown with the types actually present in the log,
+  // preserving canonical order and resetting state if an old selection vanished.
+  const TYPE_ORDER = ['BUY', 'SELL', 'BONUS', 'SPLIT', 'CONTRIBUTION', 'WITHDRAWAL', 'INTEREST', 'UPDATE', 'RETURN'];
+  const TYPE_LABELS = {
+    BUY: 'Buy', SELL: 'Sell', BONUS: 'Bonus', SPLIT: 'Split',
+    CONTRIBUTION: 'Contribution', WITHDRAWAL: 'Withdrawal',
+    INTEREST: 'Interest', UPDATE: 'Update', RETURN: 'Monthly Return',
+  };
+  const typeSel = document.getElementById('trading-type-filter');
+  if (typeSel) {
+    const presentTypes = [...new Set(trades.map(t => t.type))].sort((a, b) => {
+      const ia = TYPE_ORDER.indexOf(a), ib = TYPE_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+    const curType = typeSel.value || _tradingTypeFilter || 'ALL';
+    typeSel.innerHTML = '<option value="ALL">All Types</option>' +
+      presentTypes.map(t => `<option value="${escapeAttr(t)}">${escapeHtml(TYPE_LABELS[t] || t)}</option>`).join('');
+    const nextType = presentTypes.includes(curType) ? curType : 'ALL';
+    typeSel.value = nextType;
+    _tradingTypeFilter = nextType;
+  }
+
+  // Populate the category filter dropdown from the unified categories displayed
+  // in the Category column so dropdown choices and table badges match 1:1.
   const catSel = document.getElementById('trading-cat-filter');
   if (catSel) {
-    const cats = [...new Set(trades.map(t => t.assetCategory))].sort();
-    const cur = catSel.value || 'ALL';
+    const cats = [...new Set(trades.map(t => t.category))].sort();
+    const curCat = catSel.value || _tradingCatFilter || 'ALL';
     catSel.innerHTML = '<option value="ALL">All Categories</option>' +
       cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
-    catSel.value = cats.includes(cur) ? cur : 'ALL';
+    const nextCat = cats.includes(curCat) ? curCat : 'ALL';
+    catSel.value = nextCat;
+    _tradingCatFilter = nextCat;
   }
 
   // Apply type + category filters.
   if (_tradingTypeFilter !== 'ALL') filteredTrades = filteredTrades.filter(t => t.type === _tradingTypeFilter);
-  if (_tradingCatFilter !== 'ALL')  filteredTrades = filteredTrades.filter(t => t.assetCategory === _tradingCatFilter);
+  if (_tradingCatFilter !== 'ALL')  filteredTrades = filteredTrades.filter(t => t.category === _tradingCatFilter);
 
   // Render table
   const tbody = document.getElementById('trading-activity-body');

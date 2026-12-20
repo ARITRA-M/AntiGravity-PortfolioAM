@@ -2088,6 +2088,21 @@ tr:hover td {
   color: #fcd34d;
 }
 
+.trade-type.interest {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c084fc;
+}
+
+.trade-type.bonus {
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+}
+
+.trade-type.split {
+  background: rgba(99, 102, 241, 0.15);
+  color: #818cf8;
+}
+
 /* ── Overview Sub-tabs ─────────────────────────────────────────── */
 .overview-subtabs {
   display: flex;
