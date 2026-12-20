@@ -3754,12 +3754,27 @@ table tbody:empty::after {
 /* ==========================================================================
    v16 UNDER-CONSTRUCTION REAL ESTATE & HOME LOAN SUITE (#home-loan-panel)
    ========================================================================== */
+.asset-section-panel,
 #home-loan-panel {
   background: linear-gradient(145deg, rgba(17, 24, 39, 0.75), rgba(15, 23, 42, 0.85));
-  border: 1px solid rgba(14, 165, 233, 0.25);
+  border: 1px solid rgba(14, 165, 233, 0.22);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   padding: 1.75rem;
+  margin-bottom: 2rem;
 }
+#gold-section-panel {
+  border-color: rgba(245, 158, 11, 0.24);
+  border-left: 4px solid #f59e0b;
+}
+#debt-section-panel {
+  border-color: rgba(139, 92, 246, 0.24);
+  border-left: 4px solid #8b5cf6;
+}
+#nps-section-panel {
+  border-color: rgba(16, 185, 129, 0.24);
+  border-left: 4px solid #10b981;
+}
+.asset-section-panel .chart-header,
 #home-loan-panel .chart-header {
   display: flex;
   justify-content: space-between;
@@ -3767,22 +3782,32 @@ table tbody:empty::after {
   flex-wrap: wrap;
   gap: 1rem;
 }
+.asset-section-panel .section-subtitle,
 #home-loan-panel .section-subtitle {
   color: var(--text-secondary);
   font-size: 0.9rem;
   margin-top: 0.35rem;
 }
+.asset-section-panel .header-badges,
 #home-loan-panel .header-badges {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
 }
+.asset-section-panel .badge,
 #home-loan-panel .badge {
   padding: 0.35rem 0.75rem;
   border-radius: 9999px;
   font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+.section-subsection-block {
+  margin-top: 1.5rem;
+  margin-bottom: 1.75rem;
+}
+.section-subsection-block:last-child {
+  margin-bottom: 0;
 }
 .chart-legend-inline {
   display: flex;

@@ -4387,18 +4387,75 @@ function sortHomeLoan(colIdx) {
   _renderHomeLoanRows(_sortRowsByGetter(_lastHomeLoanSchedule, getter, _homeLoanSortAsc));
 }
 
-// ============ FIXED INCOME & NPS TAB (PF / PPF / Bonds / Gold / NPS) ============
+// Shared Valuation vs Cumulative Investment line chart used across Gold, Debt, and NPS sections.
+function _renderTotalMovementsChart(canvasId, existingChart, opts) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return existingChart || null;
+  if (existingChart) existingChart.destroy();
+
+  const {
+    dates = [],
+    valuationVals = [],
+    cumInvVals = [],
+    valuationLabel = 'Valuation (₹ L)',
+    investedLabel = 'Cumulative Invested (₹ L)',
+    borderColor = '#10b981',
+    backgroundColor = 'rgba(16, 185, 129, 0.10)',
+    investedColor = '#6366f1',
+    maxTicksLimit = 12,
+  } = opts || {};
+
+  return new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels: dates.map(d => formatDateString(d)),
+      datasets: [
+        {
+          label: valuationLabel,
+          data: valuationVals,
+          borderColor,
+          backgroundColor,
+          borderWidth: 2.5,
+          fill: true,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+        },
+        {
+          label: investedLabel,
+          data: cumInvVals,
+          borderColor: investedColor,
+          borderWidth: 2,
+          borderDash: [5, 5],
+          fill: false,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit } },
+        y: { grid: { color: 'rgba(255, 255, 255, 0.04)' }, ticks: { color: '#9ca3af', callback: v => '₹' + v + ' L' } },
+      },
+      plugins: {
+        legend: { position: 'top', labels: { color: '#f3f4f6' } },
+        tooltip: { callbacks: { label: ctx => ` ${ctx.dataset.label}: ₹${(ctx.parsed.y ?? 0).toFixed(2)} L` } },
+      },
+    },
+  });
+}
+
+// ============ OTHER INVESTMENTS & REAL ESTATE TAB ============
 function initFixedIncomeTab() {
   try { initHomeLoanSuite(); } catch (e) { console.error('initHomeLoanSuite failed:', e); }
   try { renderGoldSection(); } catch (e) { console.error('renderGoldSection failed:', e); }
   try { initNpsTab(); } catch (e) { console.error('initNpsTab failed:', e); }
-  // Destroy existing charts before re-creating
-  if (window.pfGrowthChart) window.pfGrowthChart.destroy();
-  if (window.ppfGrowthChart) window.ppfGrowthChart.destroy();
 
   const nw = breakupSummary.net_worth;
   const dates = breakupSummary.dates;
-  const contrib = breakupSummary.contribution;
 
   // Helper: get monthly change in lakhs
   const getMonthlyChangeLakhs = (key) => {
@@ -4428,7 +4485,7 @@ function initFixedIncomeTab() {
     return 0;
   };
 
-  // Update KPIs
+  // Update Debt KPIs
   const pfCurrent = nw['PF (Debt)']?.values?.slice(-1)?.[0] || 0;
   const pfGain = getMonthlyChangeLakhs('PF (Debt)');
   document.getElementById('fi-pf-value').innerText = formatLakhs(pfCurrent);
@@ -4447,122 +4504,53 @@ function initFixedIncomeTab() {
   document.getElementById('fi-bonds-gain').innerText = (bondsGain >= 0 ? '+' : '') + bondsGain.toFixed(2) + ' L';
   document.getElementById('fi-bonds-gain').className = bondsGain >= 0 ? 'trend-up' : 'trend-down';
 
-  // Use the LIVE gold valuation (Σ qty×ltp of SGB tranches + GOLDBEES) that the
-  // main KPI card shows, not the raw breakup column. When no month has closed
-  // since the frozen base, breakup's last Gold value is still the base-date
-  // snapshot — reading it here made this sub-card disagree with the main KPI
-  // (e.g. 5.32 vs the live 5.09). portfolioSummary.gold_lakhs is kept current by
-  // recomputePortfolioFromLiveData on every price refresh.
+  const debtTotalCurrent = pfCurrent + ppfCurrent + bondsCurrent;
+  const debtTotalGain = pfGain + ppfGain + bondsGain;
+  const debtTotalValEl = document.getElementById('fi-debt-total-value');
+  const debtTotalGainEl = document.getElementById('fi-debt-total-gain');
+  if (debtTotalValEl) debtTotalValEl.innerText = formatLakhs(debtTotalCurrent);
+  if (debtTotalGainEl) {
+    debtTotalGainEl.innerText = (debtTotalGain >= 0 ? '+' : '') + debtTotalGain.toFixed(2) + ' L';
+    debtTotalGainEl.className = debtTotalGain >= 0 ? 'trend-up' : 'trend-down';
+  }
+
+  // Update Gold KPIs (value uses LIVE valuation, matching main KPI card)
   const goldCurrent = (portfolioSummary && portfolioSummary.gold_lakhs != null)
     ? portfolioSummary.gold_lakhs
     : (nw['Gold (Gold)']?.values?.slice(-1)?.[0] || 0);
   const goldGain = getMonthlyChangeLakhs('Gold (Gold)');
-  document.getElementById('fi-gold-value').innerText = formatLakhs(goldCurrent);
-  document.getElementById('fi-gold-gain').innerText = (goldGain >= 0 ? '+' : '') + goldGain.toFixed(2) + ' L';
-  document.getElementById('fi-gold-gain').className = goldGain >= 0 ? 'trend-up' : 'trend-down';
+  const goldValEl = document.getElementById('fi-gold-value');
+  const goldGainEl = document.getElementById('fi-gold-gain');
+  if (goldValEl) goldValEl.innerText = formatLakhs(goldCurrent);
+  if (goldGainEl) {
+    goldGainEl.innerText = (goldGain >= 0 ? '+' : '') + goldGain.toFixed(2) + ' L';
+    goldGainEl.className = goldGain >= 0 ? 'trend-up' : 'trend-down';
+  }
 
-  // 1. PF Growth Chart
-  const pfVals = nw['PF (Debt)']?.values || [];
-  const pfNewInvVals = breakupSummary.new_investment?.['PF (Debt)']?.values || [];
-  // Cumulative investment starts from initial portfolio value (Jan 2021)
-  // so the investment line begins at the same point as the value line
-  const pfInitialVal = pfVals.length > 0 ? pfVals[0] : 0;
-  let pfCumulative = pfInitialVal;
-  const pfCumulVals = pfNewInvVals.map(v => { pfCumulative += v; return pfCumulative; });
-  const ctxPf = document.getElementById('pf-growth-chart').getContext('2d');
-  window.pfGrowthChart = new Chart(ctxPf, {
-    type: 'line',
-    data: {
-      labels: dates.map(d => formatDateString(d)),
-      datasets: [
-        {
-          label: 'PF Current Value (₹ L)',
-          data: pfVals,
-          borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245, 158, 11, 0.1)',
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        },
-        {
-          label: 'PF Cumulative Investment (₹ L)',
-          data: pfCumulVals,
-          borderColor: '#f59e0b',
-          borderWidth: 1.5,
-          borderDash: [5, 5],
-          fill: false,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit: 12 } },
-        y: {
-          grid: { color: 'rgba(255, 255, 255, 0.04)' },
-          ticks: { color: '#9ca3af', callback: (v) => '₹' + v + ' L' }
-        }
-      },
-      plugins: {
-        legend: { position: 'top', labels: { color: '#f3f4f6' } }
-      }
+  // Total Debt Movements Chart (PF + PPF + Bonds combined valuation vs cumulative investment)
+  const debtKeys = ['PF (Debt)', 'PPF (Debt)', 'Bonds (Debt)'];
+  const debtTotalVals = dates.map((_, i) =>
+    debtKeys.reduce((sum, k) => sum + (Number(nw[k]?.values?.[i]) || 0), 0)
+  );
+  let debtCumRunning = debtTotalVals[0] || 0;
+  const debtCumInv = dates.map((_, i) => {
+    if (i > 0) {
+      debtCumRunning += debtKeys.reduce(
+        (sum, k) => sum + (Number(breakupSummary.new_investment?.[k]?.values?.[i]) || 0),
+        0
+      );
     }
+    return debtCumRunning;
   });
-
-  // 2. PPF Growth Chart
-  const ppfVals = nw['PPF (Debt)']?.values || [];
-  const ppfNewInvVals = breakupSummary.new_investment?.['PPF (Debt)']?.values || [];
-  const ppfInitialVal = ppfVals.length > 0 ? ppfVals[0] : 0;
-  let ppfCumulative = ppfInitialVal;
-  const ppfCumulVals = ppfNewInvVals.map(v => { ppfCumulative += v; return ppfCumulative; });
-  const ctxPpf = document.getElementById('ppf-growth-chart').getContext('2d');
-  window.ppfGrowthChart = new Chart(ctxPpf, {
-    type: 'line',
-    data: {
-      labels: dates.map(d => formatDateString(d)),
-      datasets: [
-        {
-          label: 'PPF Current Value (₹ L)',
-          data: ppfVals,
-          borderColor: '#ec4899',
-          backgroundColor: 'rgba(236, 72, 153, 0.1)',
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        },
-        {
-          label: 'PPF Cumulative Investment (₹ L)',
-          data: ppfCumulVals,
-          borderColor: '#ec4899',
-          borderWidth: 1.5,
-          borderDash: [5, 5],
-          fill: false,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit: 12 } },
-        y: {
-          grid: { color: 'rgba(255, 255, 255, 0.04)' },
-          ticks: { color: '#9ca3af', callback: (v) => '₹' + v + ' L' }
-        }
-      },
-      plugins: {
-        legend: { position: 'top', labels: { color: '#f3f4f6' } }
-      }
-    }
+  window.debtTotalChart = _renderTotalMovementsChart('debt-total-chart', window.debtTotalChart, {
+    dates,
+    valuationVals: debtTotalVals,
+    cumInvVals: debtCumInv,
+    valuationLabel: 'Total Debt Valuation (₹ L)',
+    investedLabel: 'Cumulative Debt Investment (₹ L)',
+    borderColor: '#8b5cf6',
+    backgroundColor: 'rgba(139, 92, 246, 0.12)',
+    investedColor: '#10b981',
   });
 
   // 4. Fixed Income Summary Table (sortable + clickable 360° drill-down)
@@ -4685,11 +4673,6 @@ function sortFixedIncome(colIdx) {
 
 // ==================== NPS TAB ====================
 function initNpsTab() {
-  // Destroy existing charts before re-creating
-  if (window.npsGrowthChart) window.npsGrowthChart.destroy();
-  if (window.npsAllocationChart) window.npsAllocationChart.destroy();
-  if (window.npsVsChart) window.npsVsChart.destroy();
-
   const nw = breakupSummary.net_worth;
   const dates = breakupSummary.dates;
 
@@ -4730,72 +4713,14 @@ function initNpsTab() {
   document.getElementById('nps-total-gain').innerText = (npsTotalGain >= 0 ? '+' : '') + npsTotalGain.toFixed(2) + ' L';
   document.getElementById('nps-total-gain').className = npsTotalGain >= 0 ? 'trend-up' : 'trend-down';
 
-  // 1. NPS Component Growth Chart
   const npsEVals = nw['NPS E (Equity)']?.values || [];
   const npsCVals = nw['NPS C (Debt)']?.values || [];
   const npsGVals = nw['NPS G (Debt)']?.values || [];
 
-  const ctxNps = document.getElementById('nps-growth-chart').getContext('2d');
-  window.npsGrowthChart = new Chart(ctxNps, {
-    type: 'line',
-    data: {
-      labels: dates.map(d => formatDateString(d)),
-      datasets: [
-        {
-          label: 'NPS E (Equity)',
-          data: npsEVals,
-          borderColor: '#3b82f6',
-          backgroundColor: 'rgba(59, 130, 246, 0.1)',
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        },
-        {
-          label: 'NPS C (Debt)',
-          data: npsCVals,
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16, 185, 129, 0.1)',
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        },
-        {
-          label: 'NPS G (Debt)',
-          data: npsGVals,
-          borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245, 158, 11, 0.1)',
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit: 12 } },
-        y: {
-          grid: { color: 'rgba(255, 255, 255, 0.04)' },
-          ticks: { color: '#9ca3af', callback: (v) => '₹' + v + ' L' }
-        }
-      },
-      plugins: {
-        legend: { position: 'top', labels: { color: '#f3f4f6' } }
-      }
-    }
-  });
-
-  // 2. NPS Valuation vs Cumulative Investment Chart
-  // Build total NPS valuation per date (E + C + G)
-  const npsTotalVals = npsEVals.map((_, i) => {
-    return (npsEVals[i] || 0) + (npsCVals[i] || 0) + (npsGVals[i] || 0);
-  });
-  // Build cumulative NPS investment per date from new_investment data
+  // Total NPS Valuation vs Cumulative Investment Chart
+  const npsTotalVals = npsEVals.map((_, i) =>
+    (npsEVals[i] || 0) + (npsCVals[i] || 0) + (npsGVals[i] || 0)
+  );
   const npsNewInvE = breakupSummary.new_investment?.['NPS E (Equity)']?.values || [];
   const npsNewInvC = breakupSummary.new_investment?.['NPS C (Debt)']?.values || [];
   const npsNewInvG = breakupSummary.new_investment?.['NPS G (Debt)']?.values || [];
@@ -4804,63 +4729,19 @@ function initNpsTab() {
     cumInvRunning += (npsNewInvE[i] || 0) + (npsNewInvC[i] || 0) + (npsNewInvG[i] || 0);
     return cumInvRunning;
   });
-  // Offset cumulative investment to start at same level as initial valuation
   const npsInvOffset = npsTotalVals.length > 0 && npsCumInv.length > 0
     ? npsTotalVals[0] - npsCumInv[0] : 0;
   const npsCumInvOffset = npsCumInv.map(v => v + npsInvOffset);
 
-  const ctxNpsVs = document.getElementById('nps-vs-chart').getContext('2d');
-  window.npsVsChart = new Chart(ctxNpsVs, {
-    type: 'line',
-    data: {
-      labels: dates.map(d => formatDateString(d)),
-      datasets: [
-        {
-          label: 'Total NPS Valuation',
-          data: npsTotalVals,
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16, 185, 129, 0.05)',
-          borderWidth: 3,
-          fill: true,
-          pointRadius: 0,
-          pointHoverRadius: 5
-        },
-        {
-          label: 'Cumulative NPS Investment',
-          data: npsCumInvOffset,
-          borderColor: '#6366f1',
-          borderWidth: 2,
-          borderDash: [5, 5],
-          fill: false,
-          pointRadius: 0,
-          pointHoverRadius: 5
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit: 12 } },
-        y: {
-          grid: { color: 'rgba(255, 255, 255, 0.04)' },
-          ticks: { color: '#9ca3af', callback: (v) => '₹' + v + ' L' }
-        }
-      },
-      plugins: {
-        legend: { position: 'top', labels: { color: '#f3f4f6' } },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              const label = ctx.dataset.label || '';
-              const val = ctx.parsed.y;
-              return ` ${label}: ₹${val.toFixed(2)} L`;
-            }
-          }
-        }
-      }
-    }
+  window.npsVsChart = _renderTotalMovementsChart('nps-vs-chart', window.npsVsChart, {
+    dates,
+    valuationVals: npsTotalVals,
+    cumInvVals: npsCumInvOffset,
+    valuationLabel: 'Total NPS Valuation',
+    investedLabel: 'Cumulative NPS Investment',
+    borderColor: '#10b981',
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+    investedColor: '#6366f1',
   });
 
   // 3. NPS Investment Summary Table (sortable + clickable 360° drill-down)
@@ -10235,11 +10116,27 @@ function renderGoldSection() {
 
   const totInv = holdings.reduce((s, h) => s + (h.invested || 0), 0);
   const totVal = holdings.reduce((s, h) => s + (h.cur_val || 0), 0);
+  const totPnl = totVal - totInv;
+  const totPct = totInv > 0 ? (totPnl / totInv) * 100 : 0;
 
   const badge = document.getElementById('gold-total-badge');
   if (badge) {
-    const pnl = totVal - totInv;
-    badge.textContent = `${formatINR(totVal)} · P&L ${pnl >= 0 ? '+' : ''}${formatINR(pnl)}`;
+    badge.textContent = `${formatINR(totVal)} · P&L ${totPnl >= 0 ? '+' : ''}${formatINR(totPnl)}`;
+  }
+
+  const goldInvEl = document.getElementById('fi-gold-invested');
+  const goldCntEl = document.getElementById('fi-gold-count');
+  const goldPnlEl = document.getElementById('fi-gold-pnl');
+  const goldPnlPctEl = document.getElementById('fi-gold-pnl-pct');
+  if (goldInvEl) goldInvEl.innerText = formatLakhs(totInv / 100000);
+  if (goldCntEl) goldCntEl.innerText = `${holdings.filter(h => (h.qty || 0) > 0).length} active tranches & ETFs`;
+  if (goldPnlEl) {
+    goldPnlEl.innerText = `${totPnl >= 0 ? '+' : '−'}${formatLakhs(Math.abs(totPnl) / 100000)}`;
+    goldPnlEl.className = `tab-kpi-value ${totPnl >= 0 ? 'trend-up' : 'trend-down'}`;
+  }
+  if (goldPnlPctEl) {
+    goldPnlPctEl.innerText = `${totPct >= 0 ? '+' : ''}${totPct.toFixed(1)}%`;
+    goldPnlPctEl.className = totPct >= 0 ? 'trend-up' : 'trend-down';
   }
 
   // Monthly summary line for Gold (Change, New Investment, Returns)
@@ -10262,12 +10159,7 @@ function renderGoldSection() {
     goldSummaryEl.innerHTML = `This Month Change: <span class="${goldCls}" style="font-weight:600;">${goldMonthChangeL >= 0 ? '+' : ''}${goldMonthChangeL.toFixed(2)} L (${goldMonthChangePct >= 0 ? '+' : ''}${goldMonthChangePct.toFixed(2)}%)</span> &nbsp;·&nbsp; New Investment: <span style="font-weight:600;color:var(--text-primary);">${goldNewInvL >= 0 ? '+' : ''}${goldNewInvL.toFixed(2)} L</span> &nbsp;·&nbsp; Returns: <span class="${goldRetCls}" style="font-weight:600;">${goldMonthReturnsL >= 0 ? '+' : ''}${goldMonthReturnsL.toFixed(2)} L</span>`;
   }
 
-  // Gold valuation vs cumulative invested — same pattern as the Growth tab's
-  // Capital vs Valuation chart: cumulative invested is a running sum of monthly
-  // new_investment, offset so it starts level with the valuation series (the
-  // frozen-base gold corpus predates the ledger and has no per-month entries).
-  const canvas = document.getElementById('gold-value-chart');
-  if (!canvas) return;
+  // Total Gold valuation vs cumulative invested (Jul 2025 onwards)
   const dates = breakupSummary?.dates || [];
   const vals = breakupSummary?.net_worth?.['Gold (Gold)']?.values || [];
   const invRaw = breakupSummary?.new_investment?.['Gold (Gold)']?.values || [];
@@ -10276,46 +10168,18 @@ function renderGoldSection() {
   const offset = (vals.length && cumInvRaw.length) ? vals[0] - cumInvRaw[0] : 0;
   const cumInv = cumInvRaw.map(v => v + offset);
 
-  // Start chart from Jul 2025
   const startIdx = dates.findIndex(d => d >= '2025-07-01');
   const sliceStart = startIdx !== -1 ? startIdx : 0;
-  const chartDates = dates.slice(sliceStart);
-  const chartVals = vals.slice(sliceStart);
-  const chartCumInv = cumInv.slice(sliceStart);
-
-  if (goldValueChart) goldValueChart.destroy();
-  goldValueChart = new Chart(canvas.getContext('2d'), {
-    type: 'line',
-    data: {
-      labels: chartDates.map(d => formatDateString(d)),
-      datasets: [
-        {
-          label: 'Valuation',
-          data: chartVals,
-          borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245, 158, 11, 0.12)',
-          borderWidth: 3, fill: true, pointRadius: 0, pointHoverRadius: 5,
-        },
-        {
-          label: 'Cumulative Invested',
-          data: chartCumInv,
-          borderColor: '#6366f1',
-          borderWidth: 2, borderDash: [5, 5], fill: false, pointRadius: 0, pointHoverRadius: 5,
-        },
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        x: { grid: { display: false }, ticks: { color: '#9ca3af', maxTicksLimit: 10 } },
-        y: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#9ca3af', callback: v => '₹' + v + ' L' } }
-      },
-      plugins: {
-        legend: { position: 'top', labels: { color: '#f3f4f6' } },
-        tooltip: { callbacks: { label: ctx => ` ${ctx.dataset.label}: ₹${(ctx.parsed.y ?? 0).toFixed(2)} L` } }
-      }
-    }
+  goldValueChart = _renderTotalMovementsChart('gold-value-chart', goldValueChart, {
+    dates: dates.slice(sliceStart),
+    valuationVals: vals.slice(sliceStart),
+    cumInvVals: cumInv.slice(sliceStart),
+    valuationLabel: 'Total Gold Valuation',
+    investedLabel: 'Cumulative Invested',
+    borderColor: '#f59e0b',
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    investedColor: '#6366f1',
+    maxTicksLimit: 10,
   });
 }
 

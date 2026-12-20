@@ -63,6 +63,7 @@ test('Gold helpers exclude GOLDBEES and SGB tranches from Stock Analytics equity
     escapeAttr: (s) => String(s ?? '').replace(/"/g, '&quot;'),
     escapeHtml: (s) => String(s ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     formatINR: (n) => `₹${Math.round(n).toLocaleString('en-IN')}`,
+    formatLakhs: (l) => `₹${Number(l).toFixed(2)} L`,
     formatPriceAsOf: () => '18 Dec',
     holdingXIRR: () => 0.15,
     dividendYieldPct: () => null,
@@ -80,9 +81,10 @@ test('Gold helpers exclude GOLDBEES and SGB tranches from Stock Analytics equity
   vm.createContext(sandbox);
   const goldHelpers = appJs.slice(appJs.indexOf('const GOLD_SECTORS ='), appJs.indexOf('// Chart references'));
   const tableSortHelpers = appJs.slice(appJs.indexOf('const _tableCollator ='), appJs.indexOf('let _lastHomeLoanSchedule ='));
+  const totalChartHelper = appJs.slice(appJs.indexOf('function _renderTotalMovementsChart('), appJs.indexOf('// ============ OTHER INVESTMENTS & REAL ESTATE TAB ============'));
   const stockFns = appJs.slice(appJs.indexOf('function renderStocksTable('), appJs.indexOf('// ==================== MUTUAL FUNDS TAB ===================='));
   const goldFns = appJs.slice(appJs.indexOf('let goldValueChart = null;'), appJs.indexOf('// ==================== X-RAY LOGIC ===================='));
-  vm.runInContext([goldHelpers, tableSortHelpers, stockFns, goldFns].join('\n'), sandbox);
+  vm.runInContext([goldHelpers, tableSortHelpers, totalChartHelper, stockFns, goldFns].join('\n'), sandbox);
 
   assert.deepStrictEqual(sandbox.getNonGoldEquity().map(s => s.instrument), ['INFY']);
   assert.deepStrictEqual(sandbox.getGoldEquity().map(s => s.instrument), ['GOLDBEES', 'SGBAUG28V']);
@@ -120,6 +122,22 @@ test('Other Investments tables in index.html expose accessible sortable headers 
   assert(indexHtml.includes('onclick="sortHomeLoan(0)"'), 'Home Loan table sortable headers present');
   assert(indexHtml.includes('onclick="sortFixedIncome(7)"'), 'Fixed Income table XIRR sortable column present');
   assert(indexHtml.includes('onclick="sortGold(9)"'), 'Gold Holdings table XIRR sortable column present');
+
+  // 4 clear sections: Real Estate, Gold, Debt, NPS — each with total chart followed by its table
+  const reIdx = indexHtml.indexOf('id="home-loan-panel"');
+  const goldIdx = indexHtml.indexOf('id="gold-section-panel"');
+  const debtIdx = indexHtml.indexOf('id="debt-section-panel"');
+  const npsIdx = indexHtml.indexOf('id="nps-section-panel"');
+  assert(reIdx !== -1 && goldIdx > reIdx && debtIdx > goldIdx && npsIdx > debtIdx, '4 ordered sections present');
+  assert(indexHtml.indexOf('id="home-loan-timeline-chart"') < indexHtml.indexOf('id="home-loan-table"'));
+  assert(indexHtml.indexOf('id="gold-value-chart"') < indexHtml.indexOf('id="gold-holdings-table"'));
+  assert(indexHtml.indexOf('id="debt-total-chart"') < indexHtml.indexOf('id="fixed-income-table"'));
+  assert(indexHtml.indexOf('id="nps-vs-chart"') < indexHtml.indexOf('id="nps-summary"'));
+
+  // Redundant individual component charts removed (covered by table row drill-down)
+  assert(!indexHtml.includes('id="pf-growth-chart"'), 'Redundant PF chart removed');
+  assert(!indexHtml.includes('id="ppf-growth-chart"'), 'Redundant PPF chart removed');
+  assert(!indexHtml.includes('id="nps-growth-chart"'), 'Redundant NPS per-tier chart removed');
 });
 
 test('Fixed Income, NPS, Home Loan sorting and Component/Gold 360° modal render cleanly', () => {
@@ -212,7 +230,7 @@ test('Fixed Income, NPS, Home Loan sorting and Component/Gold 360° modal render
   const goldHelpers = appJs.slice(appJs.indexOf('const GOLD_SECTORS ='), appJs.indexOf('// Chart references'));
   const tableSortHelpers = appJs.slice(appJs.indexOf('const _tableCollator ='), appJs.indexOf('let _lastHomeLoanSchedule ='));
   const xirrHelper = appJs.slice(appJs.indexOf('function computeComponentSeriesXirr('), appJs.indexOf('function computeDebtXirr('));
-  const homeLoanFns = appJs.slice(appJs.indexOf('let _lastHomeLoanSchedule ='), appJs.indexOf('// ============ FIXED INCOME'));
+  const homeLoanFns = appJs.slice(appJs.indexOf('let _lastHomeLoanSchedule ='), appJs.indexOf('function _renderTotalMovementsChart('));
   const fiRowsFns = appJs.slice(appJs.indexOf('let _fiRowsCache ='), appJs.indexOf('// ==================== NPS TAB ===================='));
   const npsRowsFns = appJs.slice(appJs.indexOf('let _npsRowsCache ='), appJs.indexOf('// ==================== STOCKS TAB ===================='));
   const modalFns = appJs.slice(appJs.indexOf('let _instrumentDetailChart = null;'), appJs.indexOf('function handleInstrumentModalBackdropClick('));

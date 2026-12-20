@@ -553,19 +553,19 @@
 
     <!-- ==================== FIXED INCOME TAB ==================== -->
     <div id="fixed-income-tab" class="tab-content">
-      <!-- Under-Construction Real Estate & Home Loan Suite (v16) -->
-      <section id="home-loan-panel" class="chart-card" style="margin-bottom: 2rem; border-left: 4px solid #0ea5e9;">
+      <!-- ══ SECTION 1: REAL ESTATE & HOME LOAN ══ -->
+      <section id="home-loan-panel" class="chart-card asset-section-panel" style="border-left: 4px solid #0ea5e9;">
         <div class="chart-header">
           <div>
-            <h3>🏡 Under-Construction Real Estate & Home Loan Suite</h3>
-            <p class="section-subtitle">Tracking Monthly Property Asset & Home Loan Liability</p>
+            <h3>🏡 Real Estate &amp; Home Loan</h3>
+            <p class="section-subtitle">Monthly Property Asset, Disbursements &amp; Home Loan Liability</p>
           </div>
           <div class="header-badges">
             <span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #0ea5e9;">Under Construction</span>
             <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981;">Matched Asset-Liability Model</span>
           </div>
         </div>
-        <!-- 4-Card Headline KPI Grid -->
+        <!-- KPI Grid -->
         <div class="tab-kpi-bar" style="margin: 1.25rem 0;">
           <div class="tab-kpi-card" style="--card-accent: #0ea5e9;">
             <div class="tab-kpi-label">Gross Property Asset</div>
@@ -584,8 +584,8 @@
           </div>
         </div>
 
-        <!-- Timeline Chart Card -->
-        <div style="margin-top: 1.5rem; margin-bottom: 2rem;">
+        <!-- Total Movements Chart -->
+        <div class="section-subsection-block">
           <div class="chart-header" style="margin-bottom: 0.75rem;">
             <h4>📈 Monthly Property Asset vs. Home Loan Timeline</h4>
             <div class="chart-legend-inline">
@@ -599,10 +599,10 @@
           </div>
         </div>
 
-        <!-- Monthly Servicing Statement Table -->
-        <div>
+        <!-- Table -->
+        <div class="section-subsection-block">
           <div class="chart-header" style="margin-bottom: 0.75rem;">
-            <h4>📋 Monthly Property Asset & Home Loan Tracking</h4>
+            <h4>📋 Monthly Property Asset &amp; Home Loan Tracking</h4>
             <span class="table-count-badge">Asset-Liability Schedule</span>
           </div>
           <div class="table-wrapper" tabindex="0" role="region" aria-label="Monthly Property Asset and Home Loan Tracking">
@@ -626,113 +626,48 @@
         </div>
       </section>
 
-      <!-- KPI bars -->
-      <div class="tab-kpi-bar" style="margin-bottom: 1.25rem;">
-        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
-          <div class="tab-kpi-label">PF (Current)</div>
-          <div class="tab-kpi-value" id="fi-pf-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="fi-pf-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #ec4899;">
-          <div class="tab-kpi-label">PPF (Current)</div>
-          <div class="tab-kpi-value" id="fi-ppf-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="fi-ppf-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
-          <div class="tab-kpi-label">Bonds (Current)</div>
-          <div class="tab-kpi-value" id="fi-bonds-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="fi-bonds-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
-          <div class="tab-kpi-label">🥇 Gold (Current)</div>
-          <div class="tab-kpi-value" id="fi-gold-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="fi-gold-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-      </div>
-      <div class="tab-kpi-bar" style="margin-bottom: 2rem;">
-        <div class="tab-kpi-card" style="--card-accent: #3b82f6;">
-          <div class="tab-kpi-label">NPS E (Equity)</div>
-          <div class="tab-kpi-value" id="nps-e-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="nps-e-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #10b981;">
-          <div class="tab-kpi-label">NPS C (Debt)</div>
-          <div class="tab-kpi-value" id="nps-c-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="nps-c-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
-          <div class="tab-kpi-label">NPS G (Debt)</div>
-          <div class="tab-kpi-value" id="nps-g-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="nps-g-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-        <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
-          <div class="tab-kpi-label">Total NPS</div>
-          <div class="tab-kpi-value" id="nps-total-value"></div>
-          <div class="tab-kpi-sub">This Month: <span id="nps-total-gain" class="trend-up">+0.00 L</span></div>
-        </div>
-      </div>
-
-      <!-- ══ All charts together, before any tables ══ -->
-      <div class="dashboard-grid">
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>Provident Fund (PF) Growth Over Time</h3></div>
-          <div class="chart-container"><canvas id="pf-growth-chart"></canvas></div>
-        </div>
-
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>Public Provident Fund (PPF) Growth Over Time</h3></div>
-          <div class="chart-container"><canvas id="ppf-growth-chart"></canvas></div>
-        </div>
-
-        <div class="chart-card full-width-card">
-          <div class="chart-header">
-            <h3>🥇 Gold — Valuation vs Invested</h3>
-            <span id="gold-total-badge" style="font-size:0.85rem;color:var(--text-secondary);"></span>
+      <!-- ══ SECTION 2: GOLD ══ -->
+      <section id="gold-section-panel" class="chart-card asset-section-panel">
+        <div class="chart-header">
+          <div>
+            <h3>🥇 Gold Holdings &amp; Performance</h3>
+            <p class="section-subtitle">SGB tranches &amp; Gold ETFs — click any holding for its 360° valuation &amp; trade history</p>
           </div>
-          <div class="chart-container"><canvas id="gold-value-chart"></canvas></div>
-        </div>
-
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>NPS Component Growth Over Time</h3></div>
-          <div class="chart-container"><canvas id="nps-growth-chart"></canvas></div>
-        </div>
-
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>NPS Valuation vs Cumulative Investment</h3></div>
-          <div class="chart-container" style="height: 320px;"><canvas id="nps-vs-chart"></canvas></div>
-        </div>
-      </div>
-
-      <!-- ══ All tables below the charts ══ -->
-      <div class="dashboard-grid">
-        <!-- Fixed Income Summary Table -->
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>Fixed Income Summary</h3></div>
-          <div class="table-wrapper" tabindex="0" role="region" aria-label="Fixed Income Summary">
-            <table id="fixed-income-table">
-              <thead>
-                <tr>
-                  <th scope="col"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(0)">Instrument</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(1)">Current Value (₹ L)</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(2)">This Month Change (₹ L)</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(3)">This Month Change %</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(4)">Total Invested (₹ L)</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(5)">Total Returns (₹ L)</button></th>
-                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(6)">Returns %</button></th>
-                  <th scope="col" class="th-right" title="Money-weighted annualized return from monthly flows"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(7)">XIRR</button></th>
-                </tr>
-              </thead>
-              <tbody id="fixed-income-body"></tbody>
-              <tfoot id="fixed-income-foot"></tfoot>
-            </table>
+          <div class="header-badges">
+            <span id="gold-total-badge" class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fcd34d;">—</span>
           </div>
-          <div id="fixed-income-month-change" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
         </div>
 
-        <!-- Gold Holdings -->
-        <div class="chart-card full-width-card">
-          <div class="chart-header">
-            <h3>Gold Holdings <span style="font-weight:400;font-size:0.75rem;color:var(--text-muted);">SGB tranches &amp; gold ETFs (tradeable gold)</span></h3>
+        <div class="tab-kpi-bar" style="margin: 1.25rem 0;">
+          <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+            <div class="tab-kpi-label">Gold (Current)</div>
+            <div class="tab-kpi-value" id="fi-gold-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="fi-gold-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #6366f1;">
+            <div class="tab-kpi-label">Total Invested</div>
+            <div class="tab-kpi-value" id="fi-gold-invested">—</div>
+            <div class="tab-kpi-sub" id="fi-gold-count">Active tranches &amp; ETFs</div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #10b981;">
+            <div class="tab-kpi-label">Total P&amp;L</div>
+            <div class="tab-kpi-value" id="fi-gold-pnl">—</div>
+            <div class="tab-kpi-sub">Overall Gain: <span id="fi-gold-pnl-pct" class="trend-up">+0.0%</span></div>
+          </div>
+        </div>
+
+        <!-- Total Gold Movements Chart -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📈 Total Gold — Valuation vs. Cumulative Invested</h4>
+          </div>
+          <div class="chart-container" style="height: 320px;"><canvas id="gold-value-chart"></canvas></div>
+        </div>
+
+        <!-- Gold Holdings Table -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📋 Gold Holdings <span style="font-weight:400;font-size:0.75rem;color:var(--text-muted);">Click a row to deep-dive</span></h4>
             <div class="table-header-controls">
               <input type="text" id="gold-search" class="search-input" placeholder="Search gold ETF or SGB..." oninput="filterGoldTable()">
               <select id="gold-type-filter" class="select-filter" onchange="filterGoldTable()">
@@ -765,15 +700,131 @@
           </div>
           <div id="gold-month-change" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
         </div>
+      </section>
 
-        <!-- NPS Investment Summary -->
-        <div class="chart-card full-width-card">
-          <div class="chart-header"><h3>NPS Investment Summary</h3></div>
-          <div class="nps-summary" id="nps-summary"></div>
+      <!-- ══ SECTION 3: DEBT (FIXED INCOME) ══ -->
+      <section id="debt-section-panel" class="chart-card asset-section-panel">
+        <div class="chart-header">
+          <div>
+            <h3>🏦 Debt (Fixed Income)</h3>
+            <p class="section-subtitle">Provident Fund, PPF &amp; Bonds — click any row in the summary table to inspect its individual chart &amp; history</p>
+          </div>
+          <div class="header-badges">
+            <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #c4b5fd;">PF · PPF · Bonds</span>
+          </div>
         </div>
 
-        <p class="manage-hint" style="grid-column: 1 / -1;">Looking for balance update history (PF, PPF, Bonds, NPS, Cash, Crypto)? It's in <strong>Periodic Performance → Transaction Log</strong>, which also covers every stock/MF trade and monthly return in one filterable, editable place.</p>
-      </div>
+        <div class="tab-kpi-bar" style="margin: 1.25rem 0;">
+          <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+            <div class="tab-kpi-label">PF (Current)</div>
+            <div class="tab-kpi-value" id="fi-pf-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="fi-pf-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #ec4899;">
+            <div class="tab-kpi-label">PPF (Current)</div>
+            <div class="tab-kpi-value" id="fi-ppf-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="fi-ppf-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
+            <div class="tab-kpi-label">Bonds (Current)</div>
+            <div class="tab-kpi-value" id="fi-bonds-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="fi-bonds-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #10b981;">
+            <div class="tab-kpi-label">Total Debt</div>
+            <div class="tab-kpi-value" id="fi-debt-total-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="fi-debt-total-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+        </div>
+
+        <!-- Total Debt Movements Chart -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📈 Total Debt — Valuation vs. Cumulative Invested</h4>
+          </div>
+          <div class="chart-container" style="height: 320px;"><canvas id="debt-total-chart"></canvas></div>
+        </div>
+
+        <!-- Fixed Income Summary Table -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📋 Fixed Income Summary <span style="font-weight:400;font-size:0.75rem;color:var(--text-muted);">Click a row to deep-dive</span></h4>
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-label="Fixed Income Summary">
+            <table id="fixed-income-table">
+              <thead>
+                <tr>
+                  <th scope="col"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(0)">Instrument</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(1)">Current Value (₹ L)</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(2)">This Month Change (₹ L)</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(3)">This Month Change %</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(4)">Total Invested (₹ L)</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(5)">Total Returns (₹ L)</button></th>
+                  <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(6)">Returns %</button></th>
+                  <th scope="col" class="th-right" title="Money-weighted annualized return from monthly flows"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortFixedIncome(7)">XIRR</button></th>
+                </tr>
+              </thead>
+              <tbody id="fixed-income-body"></tbody>
+              <tfoot id="fixed-income-foot"></tfoot>
+            </table>
+          </div>
+          <div id="fixed-income-month-change" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
+        </div>
+      </section>
+
+      <!-- ══ SECTION 4: NPS ══ -->
+      <section id="nps-section-panel" class="chart-card asset-section-panel">
+        <div class="chart-header">
+          <div>
+            <h3>🛡️ National Pension System (NPS)</h3>
+            <p class="section-subtitle">Equity &amp; Debt Tiers (E, C, G) — click any component in the summary table to inspect its individual chart &amp; history</p>
+          </div>
+          <div class="header-badges">
+            <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399;">Tier I · E + C + G</span>
+          </div>
+        </div>
+
+        <div class="tab-kpi-bar" style="margin: 1.25rem 0;">
+          <div class="tab-kpi-card" style="--card-accent: #3b82f6;">
+            <div class="tab-kpi-label">NPS E (Equity)</div>
+            <div class="tab-kpi-value" id="nps-e-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="nps-e-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #10b981;">
+            <div class="tab-kpi-label">NPS C (Debt)</div>
+            <div class="tab-kpi-value" id="nps-c-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="nps-c-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #f59e0b;">
+            <div class="tab-kpi-label">NPS G (Debt)</div>
+            <div class="tab-kpi-value" id="nps-g-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="nps-g-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+          <div class="tab-kpi-card" style="--card-accent: #8b5cf6;">
+            <div class="tab-kpi-label">Total NPS</div>
+            <div class="tab-kpi-value" id="nps-total-value"></div>
+            <div class="tab-kpi-sub">This Month: <span id="nps-total-gain" class="trend-up">+0.00 L</span></div>
+          </div>
+        </div>
+
+        <!-- Total NPS Movements Chart -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📈 Total NPS — Valuation vs. Cumulative Investment</h4>
+          </div>
+          <div class="chart-container" style="height: 320px;"><canvas id="nps-vs-chart"></canvas></div>
+        </div>
+
+        <!-- NPS Investment Summary Table -->
+        <div class="section-subsection-block">
+          <div class="chart-header" style="margin-bottom: 0.75rem;">
+            <h4>📋 NPS Investment Summary <span style="font-weight:400;font-size:0.75rem;color:var(--text-muted);">Click a row to deep-dive</span></h4>
+          </div>
+          <div class="nps-summary" id="nps-summary"></div>
+        </div>
+      </section>
+
+      <p class="manage-hint" style="margin-top: 0.5rem;">Looking for balance update history (PF, PPF, Bonds, NPS, Cash, Crypto)? It's in <strong>Periodic Performance → Transaction Log</strong>, which also covers every stock/MF trade and monthly return in one filterable, editable place.</p>
     </div>
 
     <!-- ==================== NPS TAB ==================== -->
