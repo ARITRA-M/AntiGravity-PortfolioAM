@@ -108,8 +108,9 @@ function createHarness() {
     },
   };
   vm.createContext(sandbox);
+  const goldHelpers = extractSlice(appJs, 'const GOLD_SECTORS =', '// Chart references');
   const code = extractSlice(appJs, 'let _tradingTypeFilter =', '// Re-render the MF table');
-  vm.runInContext(code, sandbox);
+  vm.runInContext(goldHelpers + '\n' + code, sandbox);
   return { sandbox, typeSel, catSel, tbody };
 }
 
@@ -160,9 +161,11 @@ test('Rendered Category column badges match #trading-cat-filter options 1:1', ()
   const dropdownCats = new Set(catSel.options.map(o => o.value).filter(v => v !== 'ALL'));
 
   assert.deepStrictEqual([...rowCats].sort(), [...dropdownCats].sort());
-  // Pre-ledger and ledger Stocks + Stocks Monthly Return all share 'Stocks'
-  const stockRows = rows.filter(r => ['RELIANCE', 'TCS', 'GOLDBEES', 'INFY', 'HDFCBANK', 'Stocks — Monthly Return'].includes(r.instrument));
-  assert(stockRows.every(r => r.category === 'Stocks'), `Expected all stock rows to say Stocks, got: ${JSON.stringify(stockRows)}`);
+  // Pre-ledger and ledger Stocks + Stocks Monthly Return share 'Stocks'; GOLDBEES uses 'Gold'
+  const stockRows = rows.filter(r => ['RELIANCE', 'TCS', 'INFY', 'HDFCBANK', 'Stocks — Monthly Return'].includes(r.instrument));
+  assert(stockRows.every(r => r.category === 'Stocks'), `Expected all non-gold stock rows to say Stocks, got: ${JSON.stringify(stockRows)}`);
+  const goldRows = rows.filter(r => r.instrument === 'GOLDBEES');
+  assert(goldRows.length > 0 && goldRows.every(r => r.category === 'Gold'), `Expected GOLDBEES to say Gold, got: ${JSON.stringify(goldRows)}`);
   // Pre-ledger, ledger MF trades, and MF Monthly Return all share 'Mutual Funds'
   const mfRows = rows.filter(r => r.instrument.includes('Parag Parikh') || r.instrument.includes('Nifty 50 Index') || r.instrument === 'Mutual Funds — Monthly Return');
   assert(mfRows.every(r => r.category === 'Mutual Funds'), `Expected all MF rows to say Mutual Funds, got: ${JSON.stringify(mfRows)}`);

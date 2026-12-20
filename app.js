@@ -32,7 +32,16 @@ const GOLD_SECTORS = new Set(['Gold', 'Sovereign Gold Bonds', 'Gold Commodity (E
 function isGoldHolding(stock) {
   if (!stock) return false;
   if (GOLD_SECTORS.has(stock.sector)) return true;
-  return /^SGB/i.test(stock.instrument || '') || stock.instrument === 'GOLDBEES';
+  const inst = (stock.instrument || '').toUpperCase();
+  return /^SGB/.test(inst) || /^(GOLDBEES|GOLDCASE|GOLDETF|GOLDIETF)$/.test(inst);
+}
+
+function getNonGoldEquity() {
+  return (latestEquity || []).filter(s => !isGoldHolding(s));
+}
+
+function getGoldEquity() {
+  return (latestEquity || []).filter(s => isGoldHolding(s));
 }
 
 // Chart references
@@ -308,10 +317,9 @@ async function buildStockPerfSeries() {
   if (!_niftySeries || _niftySeries.dates.length < 2) return null;
   const axis = _niftySeries.dates; // trading-day timeline
 
-  // Current equity holdings that have a live Yahoo price (exclude SGBs, bonds).
-  const holdings = latestEquity.filter(s =>
-    typeof hasLivePriceSource === 'function' && hasLivePriceSource(s.instrument) &&
-    !s.instrument.startsWith('SGB') && s.qty > 0);
+  // Current equity holdings that have a live Yahoo price (exclude gold/SGBs, bonds).
+  const holdings = getNonGoldEquity().filter(s =>
+    typeof hasLivePriceSource === 'function' && hasLivePriceSource(s.instrument) && s.qty > 0);
   if (!holdings.length) return null;
 
   const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr).replace(/-RR$/, '') + '.NS';
@@ -1482,6 +1490,7 @@ function refreshAllTabs() {
       try {
         if (tabId === 'stocks') reapplyStocksView();
         else if (tabId === 'mfs') reapplyMfsView();
+        else if (tabId === 'fixed-income') { if (typeof reapplyGoldView === 'function') reapplyGoldView(); }
         else if (tabId === 'overview') { renderDailyOverviewTable(); renderMonthlyOverviewTable(); }
         else if (tabId === 'growth') initGrowthTab();
         else if (tabId === 'monthly') initMonthlyTab();
@@ -1889,7 +1898,7 @@ function updateKpis() {
   // Equity XIRR: weighted average of stocks + MF XIRR by current value
   const stocksXirrVal = stocksXirrKey ? lastNonZeroXirr(xirrSec[stocksXirrKey].values) : null;
   const mfXirrVal     = mfXirrKey     ? lastNonZeroXirr(xirrSec[mfXirrKey].values)     : null;
-  const stocksVal = latestEquity.reduce((s, e) => s + e.cur_val, 0);
+  const stocksVal = getNonGoldEquity().reduce((s, e) => s + e.cur_val, 0);
   const mfVal     = latestMf.reduce((s, f) => s + f.cur_val, 0);
   let equityXirr = null;
   if (stocksXirrVal != null && mfXirrVal != null && (stocksVal + mfVal) > 0) {
@@ -1928,9 +1937,10 @@ function updateKpis() {
     reXirrEl.title = 'Real Estate XIRR is not explicitly tracked';
   }
 
-  // Stocks: current value + overall gain (absolute + %)
-  const stocksCurrentLakhs = latestEquity.reduce((sum, s) => sum + s.cur_val, 0) / 100000;
-  const stocksInvestedLakhs = latestEquity.reduce((sum, s) => sum + s.invested, 0) / 100000;
+  // Stocks KPIs (Stock Analytics tab — exclude Gold holdings, tracked separately)
+  const nonGoldStocks = getNonGoldEquity();
+  const stocksCurrentLakhs = nonGoldStocks.reduce((sum, s) => sum + s.cur_val, 0) / 100000;
+  const stocksInvestedLakhs = nonGoldStocks.reduce((sum, s) => sum + s.invested, 0) / 100000;
   const stocksGainLakhs = stocksCurrentLakhs - stocksInvestedLakhs;
   const stocksGainPct = stocksInvestedLakhs > 0 ? (stocksGainLakhs / stocksInvestedLakhs) * 100 : 0;
   document.getElementById('kpi-stocks-uploaded').innerText = formatLakhs(stocksCurrentLakhs);
@@ -1940,7 +1950,7 @@ function updateKpis() {
   document.getElementById('kpi-stocks-gain-pct').className = stocksGainPct >= 0 ? 'trend-up' : 'trend-down';
 
   // Stocks: active count + overall XIRR
-  const stocksActiveCount = latestEquity.filter(s => s.qty > 0).length;
+  const stocksActiveCount = nonGoldStocks.filter(s => s.qty > 0).length;
   document.getElementById('kpi-stocks-active-count').innerText = stocksActiveCount;
   const stocksOverallXirr = stocksXirrKey ? lastNonZeroXirr(xirrSec[stocksXirrKey].values) : null;
   if (stocksOverallXirr != null) {
@@ -3522,43 +3532,43 @@ function computePortfolioXirr() {
   return (x != null && isFinite(x)) ? x : null;
 }
 
-function computeDebtXirr() {
+function computeComponentSeriesXirr(keys, guess = 0.08) {
   if (!breakupSummary || typeof computeXirr !== 'function') return null;
   const dates = breakupSummary.dates || [];
   const nw = breakupSummary.net_worth || {};
   const ni = breakupSummary.new_investment || {};
-  const debtKeys = ['PF (Debt)', 'PPF (Debt)', 'Bonds (Debt)', 'NPS C (Debt)', 'NPS G (Debt)', 'Gold (Gold)'];
   if (!dates.length) return null;
 
-  // Opening balance at the first date MUST be seeded as the initial cash outflow.
-  // Otherwise the XIRR sees only sporadic contributions producing a huge terminal
-  // balance → absurd return (the 44% bug). These are debt instruments whose first
-  // column is an existing balance, not a fresh investment.
   let opening = 0;
-  debtKeys.forEach(k => { opening += (nw[k]?.values?.[0] || 0); });
+  keys.forEach(k => { opening += (nw[k]?.values?.[0] || 0); });
 
   const flows = [];
   if (opening > 0) flows.push({ date: dates[0], amount: -opening * 100000 });
 
-  // Subsequent net contributions (skip index 0 — already captured in opening balance).
   dates.forEach((d, i) => {
     if (i === 0) return;
     let inv = 0;
-    debtKeys.forEach(k => { inv += (ni[k]?.values?.[i] || 0); });
+    keys.forEach(k => { inv += (ni[k]?.values?.[i] || 0); });
     if (Math.abs(inv) > 0.0001) flows.push({ date: d, amount: -inv * 100000 });
   });
 
   let terminal = 0;
-  debtKeys.forEach(k => {
+  keys.forEach(k => {
     const vals = nw[k]?.values || [];
     terminal += vals.length ? vals[vals.length - 1] : 0;
   });
   if (terminal <= 0 || flows.length < 1) return null;
   flows.push({ date: dates[dates.length - 1], amount: terminal * 100000 });
   flows.sort((a, b) => a.date.localeCompare(b.date));
-  const x = computeXirr(flows, 0.08);
+  const x = computeXirr(flows, guess);
+  if (x == null || !isFinite(x) || x < -0.5 || x > 1.5) return null;
+  return x;
+}
+
+function computeDebtXirr() {
+  const x = computeComponentSeriesXirr(['PF (Debt)', 'PPF (Debt)', 'Bonds (Debt)', 'NPS C (Debt)', 'NPS G (Debt)', 'Gold (Gold)'], 0.08);
   // Sanity guard: debt XIRR outside [-20%, 60%] is almost certainly a data artifact.
-  if (x == null || !isFinite(x) || x < -0.2 || x > 0.6) return null;
+  if (x == null || x < -0.2 || x > 0.6) return null;
   return x;
 }
 
@@ -3585,6 +3595,7 @@ function loadTransactionHistory() {
       (latestMf || []).forEach(f => { delete f._xirr; });
       try { updateEquityXirrFromHistory(); } catch (e) { console.warn('updateEquityXirrFromHistory:', e); }
       try { if (typeof reapplyStocksView === 'function') reapplyStocksView(); } catch (_) {}
+      try { if (typeof reapplyGoldView === 'function') reapplyGoldView(); } catch (_) {}
     })
     .catch(() => {});
 }
@@ -4287,19 +4298,50 @@ function renderHomeLoanTimelineChart(schedule) {
   });
 }
 
-function renderHomeLoanServicingTable(schedule) {
+const _tableCollator = (typeof Intl !== 'undefined' && Intl.Collator)
+  ? new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  : null;
+
+function _syncTableSortHeaders(tableSelector, colIdx, asc) {
+  document.querySelectorAll(`${tableSelector} thead th`).forEach((th, idx) => {
+    th.classList.remove('sort-asc', 'sort-desc');
+    th.removeAttribute('aria-sort');
+    if (idx === colIdx) {
+      th.classList.add(asc ? 'sort-asc' : 'sort-desc');
+      th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
+    }
+  });
+}
+
+function _sortRowsByGetter(rows, getter, asc) {
+  return [...rows].sort((a, b) => {
+    const va = getter(a);
+    const vb = getter(b);
+    if (typeof va === 'string' && typeof vb === 'string') {
+      const cmp = _tableCollator ? _tableCollator.compare(va, vb) : va.localeCompare(vb);
+      return asc ? cmp : -cmp;
+    }
+    const na = va == null || Number.isNaN(va) ? -Infinity : Number(va);
+    const nb = vb == null || Number.isNaN(vb) ? -Infinity : Number(vb);
+    return asc ? na - nb : nb - na;
+  });
+}
+
+let _lastHomeLoanSchedule = [];
+let _homeLoanSortCol = -1;
+let _homeLoanSortAsc = true;
+
+function _renderHomeLoanRows(schedule) {
   const tbody = document.getElementById('home-loan-table-body');
   if (!tbody) return;
-
-  let rowsHtml = '';
-  schedule.forEach(entry => {
+  tbody.innerHTML = schedule.map(entry => {
     const isCurrent = entry.period === 'Current';
-    const badgeStyle = isCurrent 
+    const badgeStyle = isCurrent
       ? 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3);'
       : '';
-    rowsHtml += `
+    return `
       <tr>
-        <td><span class="table-date-badge" style="${badgeStyle}">${entry.period}</span></td>
+        <td><span class="table-date-badge" style="${badgeStyle}">${escapeHtml(entry.period)}</span></td>
         <td class="text-right font-mono" style="color: #0ea5e9;">₹${entry.propVal.toFixed(2)} L</td>
         <td class="text-right font-mono" style="color: #94a3b8;">${entry.disbursedBank > 0 ? '₹' + entry.disbursedBank.toFixed(2) + ' L' : '—'}</td>
         <td class="text-right font-mono" style="color: #cbd5e1;">₹${entry.disbursedSelf.toFixed(2)} L</td>
@@ -4309,9 +4351,40 @@ function renderHomeLoanServicingTable(schedule) {
         <td class="text-right font-mono" style="color: #f87171;">${entry.interestPaid > 0 ? '₹' + entry.interestPaid.toFixed(2) + ' L' : '—'}</td>
       </tr>
     `;
-  });
+  }).join('');
+}
 
-  tbody.innerHTML = rowsHtml;
+function renderHomeLoanServicingTable(schedule) {
+  _lastHomeLoanSchedule = schedule.map((entry, idx) => ({ ...entry, _orderIdx: idx }));
+  _homeLoanSortCol = -1;
+  _homeLoanSortAsc = true;
+  _syncTableSortHeaders('#home-loan-table', -1, true);
+  _renderHomeLoanRows(_lastHomeLoanSchedule);
+}
+
+function sortHomeLoan(colIdx) {
+  if (!_lastHomeLoanSchedule.length) return;
+  if (_homeLoanSortCol === colIdx) {
+    _homeLoanSortAsc = !_homeLoanSortAsc;
+  } else {
+    _homeLoanSortCol = colIdx;
+    _homeLoanSortAsc = colIdx === 0;
+  }
+  _syncTableSortHeaders('#home-loan-table', colIdx, _homeLoanSortAsc);
+  const getter = (e) => {
+    switch (colIdx) {
+      case 0: return e._orderIdx;
+      case 1: return e.propVal;
+      case 2: return e.disbursedBank;
+      case 3: return e.disbursedSelf;
+      case 4: return e.repaymentSelf;
+      case 5: return e.loanVal;
+      case 6: return e.equity;
+      case 7: return e.interestPaid;
+      default: return e._orderIdx;
+    }
+  };
+  _renderHomeLoanRows(_sortRowsByGetter(_lastHomeLoanSchedule, getter, _homeLoanSortAsc));
 }
 
 // ============ FIXED INCOME & NPS TAB (PF / PPF / Bonds / Gold / NPS) ============
@@ -4492,70 +4565,89 @@ function initFixedIncomeTab() {
     }
   });
 
-  // 4. Fixed Income Summary Table
-  const fiItems = [
-    { name: 'PF (Debt)', nwKey: 'PF (Debt)', newInvKey: 'PF (Debt)' },
-    { name: 'PPF (Debt)', nwKey: 'PPF (Debt)', newInvKey: 'PPF (Debt)' },
-    { name: 'Bonds (Debt)', nwKey: 'Bonds (Debt)', newInvKey: 'Bonds (Debt)' }
-  ];
-
-  let totCurVal = 0, totPrevVal = 0, totMonthChange = 0, totInvested = 0, totReturns = 0, totNewInv = 0;
-
-  const tbody = document.getElementById('fixed-income-body');
-  const rowsHtml = fiItems.map(item => {
-    const currentVal = nw[item.nwKey]?.values?.slice(-1)?.[0] || 0;
-    const prevVal = nw[item.nwKey]?.values?.length >= 2 ? nw[item.nwKey].values[nw[item.nwKey].values.length - 2] : currentVal;
+  // 4. Fixed Income Summary Table (sortable + clickable 360° drill-down)
+  const buildComponentRow = (name, nwKey) => {
+    const vals = nw[nwKey]?.values || [];
+    const currentVal = vals.slice(-1)[0] || 0;
+    const prevVal = vals.length >= 2 ? vals[vals.length - 2] : currentVal;
     const monthChange = currentVal - prevVal;
     const monthChangePct = prevVal > 0 ? (monthChange / prevVal) * 100 : 0;
-    const totalInvested = getTotalInvested(item.nwKey, item.newInvKey);
-    const totalReturns = getTotalReturns(item.nwKey, item.newInvKey);
-    const monthNewInv = Number(breakupSummary.new_investment?.[item.newInvKey]?.values?.slice(-1)?.[0]) || 0;
+    const totalInvested = getTotalInvested(nwKey, nwKey);
+    const totalReturns = getTotalReturns(nwKey, nwKey);
+    const returnsPct = totalInvested > 0 ? (totalReturns / totalInvested) * 100 : 0;
+    const monthNewInv = Number(breakupSummary.new_investment?.[nwKey]?.values?.slice(-1)?.[0]) || 0;
+    const xirr = computeComponentSeriesXirr([nwKey], 0.08);
+    return { name, nwKey, currentVal, prevVal, monthChange, monthChangePct, totalInvested, totalReturns, returnsPct, monthNewInv, xirr };
+  };
 
-    totCurVal += currentVal;
-    totPrevVal += prevVal;
-    totMonthChange += monthChange;
-    totInvested += totalInvested;
-    totReturns += totalReturns;
-    totNewInv += monthNewInv;
+  _fiRowsCache = ['PF (Debt)', 'PPF (Debt)', 'Bonds (Debt)'].map(k => buildComponentRow(k, k));
+  _fiSortCol = 1;
+  _fiSortAsc = false;
+  _syncTableSortHeaders('#fixed-income-table', _fiSortCol, _fiSortAsc);
+  renderFixedIncomeRows(_sortRowsByGetter(_fiRowsCache, r => r.currentVal, false));
+}
 
+let _fiRowsCache = [];
+let _fiSortCol = 1;
+let _fiSortAsc = false;
+
+function renderFixedIncomeRows(rows) {
+  const tbody = document.getElementById('fixed-income-body');
+  const tfoot = document.getElementById('fixed-income-foot');
+  if (!tbody) return;
+
+  tbody.innerHTML = rows.map(r => {
+    const xirrStr = r.xirr == null ? '—' : `${r.xirr >= 0 ? '+' : ''}${(r.xirr * 100).toFixed(2)}%`;
+    const xirrCls = r.xirr == null ? '' : (r.xirr >= 0 ? 'trend-up' : 'trend-down');
     return `
-    <tr>
-      <td style="font-weight: 600;">${escapeHtml(item.name)}</td>
-      <td style="text-align: right;">${currentVal.toFixed(2)} L</td>
-      <td style="text-align: right;" class="${monthChange >= 0 ? 'trend-up' : 'trend-down'}">
-        ${monthChange >= 0 ? '+' : ''}${monthChange.toFixed(2)} L
-      </td>
-      <td style="text-align: right;" class="${monthChangePct >= 0 ? 'trend-up' : 'trend-down'}">
-        ${monthChangePct >= 0 ? '+' : ''}${monthChangePct.toFixed(2)}%
-      </td>
-      <td style="text-align: right;">${totalInvested.toFixed(2)} L</td>
-      <td style="text-align: right;" class="${totalReturns >= 0 ? 'trend-up' : 'trend-down'}">
-        ${totalReturns >= 0 ? '+' : ''}${totalReturns.toFixed(2)} L
-      </td>
-    </tr>
+      <tr class="holdings-row" onclick="openInstrumentDetailModal('${escapeAttr(r.nwKey)}', 'component')" title="Click to view history" style="cursor:pointer;">
+        <td class="instrument-cell" style="font-weight: 600;"><span class="row-expand-icon">▶</span>${escapeHtml(r.name)}</td>
+        <td style="text-align: right;">${r.currentVal.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${r.monthChange >= 0 ? 'trend-up' : 'trend-down'}">
+          ${r.monthChange >= 0 ? '+' : ''}${r.monthChange.toFixed(2)} L
+        </td>
+        <td style="text-align: right;" class="${r.monthChangePct >= 0 ? 'trend-up' : 'trend-down'}">
+          ${r.monthChangePct >= 0 ? '+' : ''}${r.monthChangePct.toFixed(2)}%
+        </td>
+        <td style="text-align: right;">${r.totalInvested.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${r.totalReturns >= 0 ? 'trend-up' : 'trend-down'}">
+          ${r.totalReturns >= 0 ? '+' : ''}${r.totalReturns.toFixed(2)} L
+        </td>
+        <td style="text-align: right;" class="${r.returnsPct >= 0 ? 'trend-up' : 'trend-down'}">
+          ${r.returnsPct >= 0 ? '+' : ''}${r.returnsPct.toFixed(1)}%
+        </td>
+        <td style="text-align: right;" class="${xirrCls}">${xirrStr}</td>
+      </tr>
     `;
   }).join('');
 
+  const totCurVal = _fiRowsCache.reduce((s, r) => s + r.currentVal, 0);
+  const totPrevVal = _fiRowsCache.reduce((s, r) => s + r.prevVal, 0);
+  const totMonthChange = _fiRowsCache.reduce((s, r) => s + r.monthChange, 0);
+  const totInvested = _fiRowsCache.reduce((s, r) => s + r.totalInvested, 0);
+  const totReturns = _fiRowsCache.reduce((s, r) => s + r.totalReturns, 0);
+  const totNewInv = _fiRowsCache.reduce((s, r) => s + r.monthNewInv, 0);
   const totMonthChangePct = totPrevVal > 0 ? (totMonthChange / totPrevVal) * 100 : 0;
+  const totReturnsPct = totInvested > 0 ? (totReturns / totInvested) * 100 : 0;
   const totMonthReturns = totMonthChange - totNewInv;
-  const totalRowHtml = `
-    <tr style="border-top: 1px solid rgba(255, 255, 255, 0.12); font-weight: 700;">
-      <td>Total</td>
-      <td style="text-align: right;">${totCurVal.toFixed(2)} L</td>
-      <td style="text-align: right;" class="${totMonthChange >= 0 ? 'trend-up' : 'trend-down'}">
-        ${totMonthChange >= 0 ? '+' : ''}${totMonthChange.toFixed(2)} L
-      </td>
-      <td style="text-align: right;" class="${totMonthChangePct >= 0 ? 'trend-up' : 'trend-down'}">
-        ${totMonthChangePct >= 0 ? '+' : ''}${totMonthChangePct.toFixed(2)}%
-      </td>
-      <td style="text-align: right;">${totInvested.toFixed(2)} L</td>
-      <td style="text-align: right;" class="${totReturns >= 0 ? 'trend-up' : 'trend-down'}">
-        ${totReturns >= 0 ? '+' : ''}${totReturns.toFixed(2)} L
-      </td>
-    </tr>
-  `;
+  const totXirr = computeComponentSeriesXirr(_fiRowsCache.map(r => r.nwKey), 0.08);
+  const totXirrStr = totXirr == null ? '—' : `${totXirr >= 0 ? '+' : ''}${(totXirr * 100).toFixed(2)}%`;
+  const totXirrCls = totXirr == null ? '' : (totXirr >= 0 ? 'trend-up' : 'trend-down');
 
-  tbody.innerHTML = rowsHtml + totalRowHtml;
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr>
+        <td>Total</td>
+        <td style="text-align: right;">${totCurVal.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${totMonthChange >= 0 ? 'trend-up' : 'trend-down'}">${totMonthChange >= 0 ? '+' : ''}${totMonthChange.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${totMonthChangePct >= 0 ? 'trend-up' : 'trend-down'}">${totMonthChangePct >= 0 ? '+' : ''}${totMonthChangePct.toFixed(2)}%</td>
+        <td style="text-align: right;">${totInvested.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${totReturns >= 0 ? 'trend-up' : 'trend-down'}">${totReturns >= 0 ? '+' : ''}${totReturns.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${totReturnsPct >= 0 ? 'trend-up' : 'trend-down'}">${totReturnsPct >= 0 ? '+' : ''}${totReturnsPct.toFixed(1)}%</td>
+        <td style="text-align: right;" class="${totXirrCls}">${totXirrStr}</td>
+      </tr>
+    `;
+  }
 
   // Monthly summary line for Debt instruments (Change, New Investment, Returns)
   const fiSummaryEl = document.getElementById('fixed-income-month-change');
@@ -4564,7 +4656,31 @@ function initFixedIncomeTab() {
     const retCls = totMonthReturns >= 0 ? 'trend-up' : 'trend-down';
     fiSummaryEl.innerHTML = `This Month Change: <span class="${debtCls}" style="font-weight:600;">${totMonthChange >= 0 ? '+' : ''}${totMonthChange.toFixed(2)} L (${totMonthChangePct >= 0 ? '+' : ''}${totMonthChangePct.toFixed(2)}%)</span> &nbsp;·&nbsp; New Investment: <span style="font-weight:600;color:var(--text-primary);">${totNewInv >= 0 ? '+' : ''}${totNewInv.toFixed(2)} L</span> &nbsp;·&nbsp; Returns: <span class="${retCls}" style="font-weight:600;">${totMonthReturns >= 0 ? '+' : ''}${totMonthReturns.toFixed(2)} L</span>`;
   }
+}
 
+function sortFixedIncome(colIdx) {
+  if (!_fiRowsCache.length) return;
+  if (_fiSortCol === colIdx) {
+    _fiSortAsc = !_fiSortAsc;
+  } else {
+    _fiSortCol = colIdx;
+    _fiSortAsc = colIdx === 0;
+  }
+  _syncTableSortHeaders('#fixed-income-table', colIdx, _fiSortAsc);
+  const getter = (r) => {
+    switch (colIdx) {
+      case 0: return r.name;
+      case 1: return r.currentVal;
+      case 2: return r.monthChange;
+      case 3: return r.monthChangePct;
+      case 4: return r.totalInvested;
+      case 5: return r.totalReturns;
+      case 6: return r.returnsPct;
+      case 7: return r.xirr ?? -Infinity;
+      default: return r.currentVal;
+    }
+  };
+  renderFixedIncomeRows(_sortRowsByGetter(_fiRowsCache, getter, _fiSortAsc));
 }
 
 // ==================== NPS TAB ====================
@@ -4747,77 +4863,140 @@ function initNpsTab() {
     }
   });
 
-  // 3. NPS Investment Summary Table (showing invested & returns per component)
-  const npsInitialE = npsEVals[0] || 0;
-  const npsInitialC = npsCVals[0] || 0;
-  const npsInitialG = npsGVals[0] || 0;
+  // 3. NPS Investment Summary Table (sortable + clickable 360° drill-down)
+  const buildNpsRow = (name, valsArr, newInvArr) => {
+    const currentVal = valsArr.slice(-1)[0] || 0;
+    const prevVal = valsArr.length >= 2 ? valsArr[valsArr.length - 2] : currentVal;
+    const monthChange = currentVal - prevVal;
+    const monthChangePct = prevVal > 0 ? (monthChange / prevVal) * 100 : 0;
+    const initialVal = valsArr[0] || 0;
+    const totalInvested = initialVal + newInvArr.reduce((s, v) => s + (Number(v) || 0), 0);
+    const totalReturns = currentVal - totalInvested;
+    const returnsPct = totalInvested > 0 ? (totalReturns / totalInvested) * 100 : 0;
+    const monthNewInv = Number(newInvArr.slice(-1)[0]) || 0;
+    const xirr = computeComponentSeriesXirr([name], 0.08);
+    return { name, nwKey: name, currentVal, prevVal, monthChange, monthChangePct, totalInvested, totalReturns, returnsPct, monthNewInv, xirr };
+  };
 
-  const npsInvE = npsInitialE + npsNewInvE.reduce((s, v) => s + (Number(v) || 0), 0);
-  const npsInvC = npsInitialC + npsNewInvC.reduce((s, v) => s + (Number(v) || 0), 0);
-  const npsInvG = npsInitialG + npsNewInvG.reduce((s, v) => s + (Number(v) || 0), 0);
-  const npsTotalInv = npsInvE + npsInvC + npsInvG;
-  const npsReturnsE = npsEVal - npsInvE;
-  const npsReturnsC = npsCVal - npsInvC;
-  const npsReturnsG = npsGVal - npsInvG;
-  const npsTotalReturns = npsReturnsE + npsReturnsC + npsReturnsG;
-
-  const npsMonthNewInv = (Number(npsNewInvE.slice(-1)?.[0]) || 0) + (Number(npsNewInvC.slice(-1)?.[0]) || 0) + (Number(npsNewInvG.slice(-1)?.[0]) || 0);
-  const npsMonthReturns = npsTotalGain - npsMonthNewInv;
-  const npsPrevVal = npsTotal - npsTotalGain;
-  const npsTotalGainPct = npsPrevVal > 0 ? (npsTotalGain / npsPrevVal) * 100 : 0;
-  const npsGainCls = npsTotalGain >= 0 ? 'trend-up' : 'trend-down';
-  const npsRetCls = npsMonthReturns >= 0 ? 'trend-up' : 'trend-down';
+  _npsRowsCache = [
+    buildNpsRow('NPS E (Equity)', npsEVals, npsNewInvE),
+    buildNpsRow('NPS C (Debt)', npsCVals, npsNewInvC),
+    buildNpsRow('NPS G (Debt)', npsGVals, npsNewInvG),
+  ];
+  _npsSortCol = 1;
+  _npsSortAsc = false;
 
   const summaryContainer = document.getElementById('nps-summary');
   summaryContainer.innerHTML = `
-    <div class="table-wrapper">
-      <table class="nps-summary-table">
+    <div class="table-wrapper" tabindex="0" role="region" aria-label="NPS Investment Summary">
+      <table class="nps-summary-table" id="nps-summary-table">
         <thead>
           <tr>
-            <th>Component</th>
-            <th>Current Value</th>
-            <th>Total Invested</th>
-            <th>Total Returns</th>
-            <th>Returns %</th>
+            <th scope="col"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(0)">Component</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(1)">Current Value (₹ L)</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(2)">This Month Change (₹ L)</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(3)">This Month Change %</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(4)">Total Invested (₹ L)</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(5)">Total Returns (₹ L)</button></th>
+            <th scope="col" class="th-right"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(6)">Returns %</button></th>
+            <th scope="col" class="th-right" title="Money-weighted annualized return from monthly flows"><button type="button" class="th-sort-btn" aria-description="Sortable" onclick="sortNpsSummary(7)">XIRR</button></th>
           </tr>
         </thead>
-        <tbody>
-          <tr>
-            <td style="font-weight: 600;">NPS E (Equity)</td>
-            <td style="text-align: right;">${formatLakhs(npsEVal)}</td>
-            <td style="text-align: right;">${npsInvE.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsE >= 0 ? 'trend-up' : 'trend-down'}">${npsReturnsE >= 0 ? '+' : ''}${npsReturnsE.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsE >= 0 ? 'trend-up' : 'trend-down'}">${npsInvE > 0 ? ((npsReturnsE / npsInvE) * 100).toFixed(1) : 0}%</td>
-          </tr>
-          <tr>
-            <td style="font-weight: 600;">NPS C (Debt)</td>
-            <td style="text-align: right;">${formatLakhs(npsCVal)}</td>
-            <td style="text-align: right;">${npsInvC.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsC >= 0 ? 'trend-up' : 'trend-down'}">${npsReturnsC >= 0 ? '+' : ''}${npsReturnsC.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsC >= 0 ? 'trend-up' : 'trend-down'}">${npsInvC > 0 ? ((npsReturnsC / npsInvC) * 100).toFixed(1) : 0}%</td>
-          </tr>
-          <tr>
-            <td style="font-weight: 600;">NPS G (Debt)</td>
-            <td style="text-align: right;">${formatLakhs(npsGVal)}</td>
-            <td style="text-align: right;">${npsInvG.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsG >= 0 ? 'trend-up' : 'trend-down'}">${npsReturnsG >= 0 ? '+' : ''}${npsReturnsG.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsReturnsG >= 0 ? 'trend-up' : 'trend-down'}">${npsInvG > 0 ? ((npsReturnsG / npsInvG) * 100).toFixed(1) : 0}%</td>
-          </tr>
-          <tr style="border-top: 1px solid rgba(255,255,255,0.06); font-weight: 700;">
-            <td>Total NPS</td>
-            <td style="text-align: right; color: var(--accent-indigo);">${formatLakhs(npsTotal)}</td>
-            <td style="text-align: right;">${npsTotalInv.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsTotalReturns >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalReturns >= 0 ? '+' : ''}${npsTotalReturns.toFixed(2)} L</td>
-            <td style="text-align: right;" class="${npsTotalReturns >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalInv > 0 ? ((npsTotalReturns / npsTotalInv) * 100).toFixed(1) : 0}%</td>
-          </tr>
-        </tbody>
+        <tbody id="nps-summary-body"></tbody>
+        <tfoot id="nps-summary-foot"></tfoot>
       </table>
     </div>
-    <div style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);">
-      This Month Change: <span class="${npsGainCls}" style="font-weight:600;">${npsTotalGain >= 0 ? '+' : ''}${npsTotalGain.toFixed(2)} L (${npsTotalGainPct >= 0 ? '+' : ''}${npsTotalGainPct.toFixed(2)}%)</span> &nbsp;·&nbsp; New Investment: <span style="font-weight:600;color:var(--text-primary);">${npsMonthNewInv >= 0 ? '+' : ''}${npsMonthNewInv.toFixed(2)} L</span> &nbsp;·&nbsp; Returns: <span class="${npsRetCls}" style="font-weight:600;">${npsMonthReturns >= 0 ? '+' : ''}${npsMonthReturns.toFixed(2)} L</span>
-    </div>
+    <div id="nps-month-change-line" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: var(--text-secondary);"></div>
   `;
+  _syncTableSortHeaders('#nps-summary-table', _npsSortCol, _npsSortAsc);
+  renderNpsSummaryRows(_sortRowsByGetter(_npsRowsCache, r => r.currentVal, false));
+}
 
+let _npsRowsCache = [];
+let _npsSortCol = 1;
+let _npsSortAsc = false;
+
+function renderNpsSummaryRows(rows) {
+  const tbody = document.getElementById('nps-summary-body');
+  const tfoot = document.getElementById('nps-summary-foot');
+  if (!tbody) return;
+
+  tbody.innerHTML = rows.map(r => {
+    const xirrStr = r.xirr == null ? '—' : `${r.xirr >= 0 ? '+' : ''}${(r.xirr * 100).toFixed(2)}%`;
+    const xirrCls = r.xirr == null ? '' : (r.xirr >= 0 ? 'trend-up' : 'trend-down');
+    return `
+      <tr class="holdings-row" onclick="openInstrumentDetailModal('${escapeAttr(r.nwKey)}', 'component')" title="Click to view history" style="cursor:pointer;">
+        <td class="instrument-cell" style="font-weight: 600;"><span class="row-expand-icon">▶</span>${escapeHtml(r.name)}</td>
+        <td style="text-align: right;">${formatLakhs(r.currentVal)}</td>
+        <td style="text-align: right;" class="${r.monthChange >= 0 ? 'trend-up' : 'trend-down'}">${r.monthChange >= 0 ? '+' : ''}${r.monthChange.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${r.monthChangePct >= 0 ? 'trend-up' : 'trend-down'}">${r.monthChangePct >= 0 ? '+' : ''}${r.monthChangePct.toFixed(2)}%</td>
+        <td style="text-align: right;">${r.totalInvested.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${r.totalReturns >= 0 ? 'trend-up' : 'trend-down'}">${r.totalReturns >= 0 ? '+' : ''}${r.totalReturns.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${r.returnsPct >= 0 ? 'trend-up' : 'trend-down'}">${r.returnsPct >= 0 ? '+' : ''}${r.returnsPct.toFixed(1)}%</td>
+        <td style="text-align: right;" class="${xirrCls}">${xirrStr}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const npsTotal = _npsRowsCache.reduce((s, r) => s + r.currentVal, 0);
+  const npsPrev = _npsRowsCache.reduce((s, r) => s + r.prevVal, 0);
+  const npsTotalGain = _npsRowsCache.reduce((s, r) => s + r.monthChange, 0);
+  const npsTotalInv = _npsRowsCache.reduce((s, r) => s + r.totalInvested, 0);
+  const npsTotalReturns = _npsRowsCache.reduce((s, r) => s + r.totalReturns, 0);
+  const npsMonthNewInv = _npsRowsCache.reduce((s, r) => s + r.monthNewInv, 0);
+  const npsMonthReturns = npsTotalGain - npsMonthNewInv;
+  const npsTotalGainPct = npsPrev > 0 ? (npsTotalGain / npsPrev) * 100 : 0;
+  const npsTotalRetPct = npsTotalInv > 0 ? (npsTotalReturns / npsTotalInv) * 100 : 0;
+  const npsXirr = computeComponentSeriesXirr(_npsRowsCache.map(r => r.nwKey), 0.1);
+  const npsXirrStr = npsXirr == null ? '—' : `${npsXirr >= 0 ? '+' : ''}${(npsXirr * 100).toFixed(2)}%`;
+  const npsXirrCls = npsXirr == null ? '' : (npsXirr >= 0 ? 'trend-up' : 'trend-down');
+
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr>
+        <td>Total NPS</td>
+        <td style="text-align: right; color: var(--accent-indigo);">${formatLakhs(npsTotal)}</td>
+        <td style="text-align: right;" class="${npsTotalGain >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalGain >= 0 ? '+' : ''}${npsTotalGain.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${npsTotalGainPct >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalGainPct >= 0 ? '+' : ''}${npsTotalGainPct.toFixed(2)}%</td>
+        <td style="text-align: right;">${npsTotalInv.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${npsTotalReturns >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalReturns >= 0 ? '+' : ''}${npsTotalReturns.toFixed(2)} L</td>
+        <td style="text-align: right;" class="${npsTotalRetPct >= 0 ? 'trend-up' : 'trend-down'}">${npsTotalRetPct >= 0 ? '+' : ''}${npsTotalRetPct.toFixed(1)}%</td>
+        <td style="text-align: right;" class="${npsXirrCls}">${npsXirrStr}</td>
+      </tr>
+    `;
+  }
+
+  const lineEl = document.getElementById('nps-month-change-line');
+  if (lineEl) {
+    const npsGainCls = npsTotalGain >= 0 ? 'trend-up' : 'trend-down';
+    const npsRetCls = npsMonthReturns >= 0 ? 'trend-up' : 'trend-down';
+    lineEl.innerHTML = `This Month Change: <span class="${npsGainCls}" style="font-weight:600;">${npsTotalGain >= 0 ? '+' : ''}${npsTotalGain.toFixed(2)} L (${npsTotalGainPct >= 0 ? '+' : ''}${npsTotalGainPct.toFixed(2)}%)</span> &nbsp;·&nbsp; New Investment: <span style="font-weight:600;color:var(--text-primary);">${npsMonthNewInv >= 0 ? '+' : ''}${npsMonthNewInv.toFixed(2)} L</span> &nbsp;·&nbsp; Returns: <span class="${npsRetCls}" style="font-weight:600;">${npsMonthReturns >= 0 ? '+' : ''}${npsMonthReturns.toFixed(2)} L</span>`;
+  }
+}
+
+function sortNpsSummary(colIdx) {
+  if (!_npsRowsCache.length) return;
+  if (_npsSortCol === colIdx) {
+    _npsSortAsc = !_npsSortAsc;
+  } else {
+    _npsSortCol = colIdx;
+    _npsSortAsc = colIdx === 0;
+  }
+  _syncTableSortHeaders('#nps-summary-table', colIdx, _npsSortAsc);
+  const getter = (r) => {
+    switch (colIdx) {
+      case 0: return r.name;
+      case 1: return r.currentVal;
+      case 2: return r.monthChange;
+      case 3: return r.monthChangePct;
+      case 4: return r.totalInvested;
+      case 5: return r.totalReturns;
+      case 6: return r.returnsPct;
+      case 7: return r.xirr ?? -Infinity;
+      default: return r.currentVal;
+    }
+  };
+  renderNpsSummaryRows(_sortRowsByGetter(_npsRowsCache, getter, _npsSortAsc));
 }
 
 // ==================== STOCKS TAB ====================
@@ -4840,27 +5019,26 @@ function initStocksTab() {
 
   // 2. Stacked Bar Chart — Equity Portfolio Sector Distribution over Time
   const stockHistory = historicalHoldings.stocks;
+  const nonGoldStockEntries = Object.entries(stockHistory).filter(([symbol, stock]) => !isGoldHolding({ instrument: symbol, sector: stock?.sector }));
 
-  // Collect all unique dates from all stock histories. Floor lowered to
-  // inception now that legacy/exited holdings are stitched + sector-tagged
-  // (pre-Aug-2022 fragments resolve instead of falling into "Other Equities").
+  // Collect all unique dates from all equity stock histories (excluding Gold, which has its own tab/charts).
   // Only canonical month-end snapshots (breakup dates) drive this time series.
   // Post-base transaction snapshots appended by the ledger must be excluded,
   // otherwise adding a transaction injects a spurious intra-month bar.
   const _monthEnds = new Set(breakupSummary.dates || []);
   const allStockDates = new Set();
-  Object.values(stockHistory).forEach(stock => {
+  nonGoldStockEntries.forEach(([, stock]) => {
     stock.history.forEach(h => {
       if (h.date >= '2020-01-01' && _monthEnds.has(h.date)) allStockDates.add(h.date);
     });
   });
   const sortedStockDates = [...allStockDates].sort();
 
-  // For each date, sum cur_val by sector across all stocks
+  // For each date, sum cur_val by sector across all non-gold stocks
   const dateSectorMap = {};
   sortedStockDates.forEach(date => {
     dateSectorMap[date] = {};
-    Object.values(stockHistory).forEach(stock => {
+    nonGoldStockEntries.forEach(([, stock]) => {
       const entry = stock.history.find(h => h.date === date);
       if (entry) {
         const sec = stock.sector;
@@ -5015,7 +5193,7 @@ function initStocksTab() {
   sortedStockDates.forEach(date => {
     dateCapMap[date] = {};
     CAP_ORDER.forEach(c => { dateCapMap[date][c] = { value: 0, count: 0 }; });
-    Object.entries(stockHistory).forEach(([ticker, stock]) => {
+    nonGoldStockEntries.forEach(([ticker, stock]) => {
       const entry = stock.history.find(h => h.date === date);
       if (!entry) return;
       const cap = MARKET_CAP_MAP[ticker] || 'Other/ETF';
@@ -5093,8 +5271,9 @@ function initStocksTab() {
   capChart._capMode = 'value';
   capChart._buildCapDatasets = _buildCapDatasets;
 
-  // Populate Stock Sector Dropdown
-  const sectors = [...new Set(latestEquity.map(s => s.sector))].sort();
+  // Populate Stock Sector Dropdown (excluding Gold holdings)
+  const nonGoldStocks = getNonGoldEquity();
+  const sectors = [...new Set(nonGoldStocks.map(s => s.sector))].sort();
   const sectorDropdown = document.getElementById('stock-sector-filter');
   sectorDropdown.innerHTML = '<option value="ALL">All Sectors</option>' + 
     sectors.map(s => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join('');
@@ -5107,7 +5286,7 @@ function initStocksTab() {
     th.classList.remove('sort-asc', 'sort-desc');
     if (idx === 6) th.classList.add('sort-desc');
   });
-  const sortedStocks = [...latestEquity].sort((a, b) => (b.cur_val ?? 0) - (a.cur_val ?? 0));
+  const sortedStocks = [...nonGoldStocks].sort((a, b) => (b.cur_val ?? 0) - (a.cur_val ?? 0));
   renderStocksTable(sortedStocks);
 }
 
@@ -5115,7 +5294,7 @@ function initStocksTab() {
 let _instrumentDetailChart = null;
 let _activeInstrumentModalSymbol = null;
 
-function _instrumentModalChartOptions(title) {
+function _instrumentModalChartOptions(title, showPriceAxis = true) {
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
   return {
     responsive: true,
@@ -5182,6 +5361,7 @@ function _instrumentModalChartOptions(title) {
         }
       },
       yPrice: {
+        display: showPriceAxis,
         position: 'right',
         grid: { drawOnChartArea: false },
         ticks: {
@@ -5195,11 +5375,235 @@ function _instrumentModalChartOptions(title) {
   };
 }
 
+function _renderComponentDetailModal(modal, nwKey) {
+  const COMPONENT_INFO = {
+    'PF (Debt)':       { badge: 'PF',    sector: 'Fixed Income · Debt', code: 'PF' },
+    'PPF (Debt)':      { badge: 'PPF',   sector: 'Fixed Income · Debt', code: 'PPF' },
+    'Bonds (Debt)':    { badge: 'BONDS', sector: 'Fixed Income · Debt', code: 'Bonds' },
+    'NPS E (Equity)':  { badge: 'NPS E', sector: 'NPS · Equity',        code: 'NPS-E' },
+    'NPS C (Debt)':    { badge: 'NPS C', sector: 'NPS · Debt',          code: 'NPS-C' },
+    'NPS G (Debt)':    { badge: 'NPS G', sector: 'NPS · Debt',          code: 'NPS-G' },
+  };
+  const info = COMPONENT_INFO[nwKey] || { badge: 'ASSET', sector: 'Portfolio', code: nwKey };
+  const dates = breakupSummary?.dates || [];
+  const vals = breakupSummary?.net_worth?.[nwKey]?.values || [];
+  const newInvRaw = breakupSummary?.new_investment?.[nwKey]?.values || [];
+  const returnsRaw = breakupSummary?.returns?.[nwKey]?.values || [];
+
+  const curValL = vals.slice(-1)[0] || 0;
+  const prevValL = vals.length >= 2 ? vals[vals.length - 2] : curValL;
+  const monthChangeL = curValL - prevValL;
+  const monthChangePct = prevValL > 0 ? (monthChangeL / prevValL) * 100 : 0;
+  const initialL = vals[0] || 0;
+  const totalInvL = initialL + newInvRaw.reduce((s, v) => s + (Number(v) || 0), 0);
+  const totalRetL = curValL - totalInvL;
+  const totalRetPct = totalInvL > 0 ? (totalRetL / totalInvL) * 100 : 0;
+  const monthNewInvL = Number(newInvRaw.slice(-1)[0]) || 0;
+  const xirr = computeComponentSeriesXirr([nwKey], 0.08);
+
+  const titleEl = document.getElementById('instrument-modal-title');
+  const badgeEl = document.getElementById('instrument-modal-badge');
+  const sectorEl = document.getElementById('instrument-modal-sector');
+  if (titleEl) titleEl.textContent = nwKey;
+  if (badgeEl) badgeEl.textContent = info.badge;
+  if (sectorEl) sectorEl.textContent = info.sector;
+
+  const priceEl = document.getElementById('instrument-modal-price');
+  const changeEl = document.getElementById('instrument-modal-change');
+  const dateEl = document.getElementById('instrument-modal-date');
+  const heroLabelEl = document.getElementById('instrument-hero-label');
+  if (heroLabelEl) heroLabelEl.textContent = 'Current Valuation';
+  if (priceEl) priceEl.textContent = formatINR(curValL * 100000);
+  if (changeEl) {
+    const isPos = monthChangeL >= 0;
+    const sign = isPos ? '+' : '';
+    const amtSign = isPos ? '+' : '−';
+    changeEl.textContent = `1M ${sign}${monthChangePct.toFixed(2)}% (${amtSign}${formatINR(Math.abs(monthChangeL * 100000))})`;
+    changeEl.title = '1-Month Valuation Change';
+    changeEl.className = 'instrument-hero-change ' + (isPos ? 'trend-up' : 'trend-down');
+    changeEl.style.background = isPos ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+    changeEl.style.color = isPos ? '#34d399' : '#f87171';
+    changeEl.style.border = isPos ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(239, 68, 68, 0.35)';
+  }
+  if (dateEl) dateEl.textContent = `As of ${formatModalDate(dates[dates.length - 1] || 'Latest')}`;
+
+  const kpisEl = document.getElementById('instrument-modal-kpis');
+  if (kpisEl) {
+    const retCls = totalRetL >= 0 ? 'trend-up' : 'trend-down';
+    const mCls = monthChangeL >= 0 ? 'trend-up' : 'trend-down';
+    const xCls = xirr == null ? '' : (xirr >= 0 ? 'trend-up' : 'trend-down');
+    kpisEl.innerHTML = `
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">Current Valuation</span>
+        <span class="instrument-kpi-value">${formatINR(curValL * 100000)}</span>
+      </div>
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">Total Invested</span>
+        <span class="instrument-kpi-value">${formatINR(totalInvL * 100000)}</span>
+      </div>
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">Total Returns</span>
+        <span class="instrument-kpi-value ${retCls}">${totalRetL >= 0 ? '+' : '−'}${formatINR(Math.abs(totalRetL * 100000))} (${totalRetPct >= 0 ? '+' : ''}${totalRetPct.toFixed(1)}%)</span>
+      </div>
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">XIRR</span>
+        <span class="instrument-kpi-value ${xCls}">${xirr == null ? '—' : `${xirr >= 0 ? '+' : ''}${(xirr * 100).toFixed(2)}%`}</span>
+      </div>
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">This Month Change</span>
+        <span class="instrument-kpi-value ${mCls}">${monthChangeL >= 0 ? '+' : '−'}${formatINR(Math.abs(monthChangeL * 100000))}</span>
+      </div>
+      <div class="instrument-kpi-card">
+        <span class="instrument-kpi-label">This Month New Inv.</span>
+        <span class="instrument-kpi-value">${formatINR(monthNewInvL * 100000)}</span>
+      </div>
+    `;
+  }
+
+  const chartTitleEl = document.getElementById('instrument-chart-title');
+  if (chartTitleEl) chartTitleEl.textContent = 'Valuation vs Cumulative Invested';
+
+  const thDqty = document.getElementById('instrument-th-dqty');
+  const thQty = document.getElementById('instrument-th-qty');
+  const thPrice = document.getElementById('instrument-th-price');
+  const thDinv = document.getElementById('instrument-th-dinv');
+  const thRealized = document.getElementById('instrument-th-realized');
+  if (thDqty) thDqty.textContent = 'Δ Invested';
+  if (thQty) thQty.textContent = 'Valuation';
+  if (thPrice) thPrice.textContent = 'Return / Interest';
+  if (thDinv) thDinv.textContent = 'Net Change';
+  if (thRealized) thRealized.textContent = 'Source';
+
+  if (_instrumentDetailChart) {
+    _instrumentDetailChart.destroy();
+    _instrumentDetailChart = null;
+  }
+
+  const chartCanvas = document.getElementById('instrument-detail-canvas');
+  if (chartCanvas && dates.length > 0) {
+    let runningInv = initialL;
+    const cumInvVals = dates.map((_, idx) => idx === 0 ? initialL : (runningInv += (Number(newInvRaw[idx]) || 0)));
+    const ctx = chartCanvas.getContext('2d');
+    const valGradient = ctx.createLinearGradient(0, 0, 0, 260);
+    valGradient.addColorStop(0, 'rgba(99, 102, 241, 0.20)');
+    valGradient.addColorStop(1, 'rgba(99, 102, 241, 0.01)');
+    _instrumentDetailChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: dates.map(d => formatDateString(d)),
+        datasets: [
+          {
+            label: 'Valuation (₹ L)',
+            data: vals,
+            borderColor: '#6366f1',
+            backgroundColor: valGradient,
+            fill: true,
+            borderWidth: 2.2,
+            tension: 0,
+            pointRadius: dates.length <= 2 ? 3 : 0,
+            pointHoverRadius: 6,
+            yAxisID: 'y',
+          },
+          {
+            label: 'Cumulative Invested (₹ L)',
+            data: cumInvVals,
+            borderColor: '#10b981',
+            borderWidth: 1.8,
+            borderDash: [5, 4],
+            fill: false,
+            tension: 0,
+            pointRadius: dates.length <= 2 ? 3 : 0,
+            pointHoverRadius: 6,
+            yAxisID: 'y',
+          },
+        ],
+      },
+      options: _instrumentModalChartOptions(`${nwKey} — History`, false),
+    });
+  }
+
+  const tbody = document.getElementById('instrument-modal-tbody');
+  if (tbody) {
+    const eraStart = (typeof _ledgerEraStart === 'function') ? _ledgerEraStart() : (frozenBase?.eraStart || '2026-05-01');
+    const rows = [];
+    dates.forEach((d, i) => {
+      if (eraStart && d > eraStart) return;
+      const val = (vals[i] || 0) * 100000;
+      const prev = i > 0 ? (vals[i - 1] || 0) * 100000 : val;
+      const inv = (Number(newInvRaw[i]) || 0) * 100000;
+      const ret = (Number(returnsRaw[i]) || 0) * 100000;
+      const chg = i === 0 ? 0 : val - prev;
+      if (i === 0 || Math.abs(inv) >= 1 || Math.abs(ret) >= 1 || Math.abs(chg) >= 1) {
+        rows.push({
+          date: d,
+          action: i === 0 ? 'Opening' : inv > 0 ? 'Contribution' : inv < 0 ? 'Withdrawal' : 'Valuation',
+          inv,
+          val,
+          ret,
+          chg,
+          source: 'Snapshot',
+        });
+      }
+    });
+    (typeof balances !== 'undefined' ? balances : [])
+      .filter(b => b.component === info.code)
+      .forEach(b => {
+        const contrib = Number(b.contribution) || 0;
+        const interest = Number(b.interest) || 0;
+        const action = contrib > 0 ? 'Contribution' : contrib < 0 ? 'Withdrawal' : interest !== 0 ? 'Interest' : 'Update';
+        rows.push({
+          date: b.date,
+          action,
+          inv: contrib,
+          val: b.value != null ? b.value : null,
+          ret: interest,
+          chg: contrib + interest,
+          source: 'Ledger',
+        });
+      });
+    rows.sort((a, b) => new Date(b.date) - new Date(a.date));
+    tbody.innerHTML = rows.map(r => {
+      const isNeg = r.action === 'Withdrawal';
+      const aStyle = isNeg
+        ? 'background:rgba(239,68,68,0.15);color:#f87171;border:1px solid rgba(239,68,68,0.3)'
+        : 'background:rgba(16,185,129,0.15);color:#34d399;border:1px solid rgba(16,185,129,0.3)';
+      const fmtSigned = (n) => `${n >= 0 ? '+' : '−'}${formatINR(Math.abs(n))}`;
+      return `<tr>
+        <td style="white-space:nowrap;">${formatFullDate(r.date)}</td>
+        <td><span class="history-action-tag" style="${aStyle}">${escapeHtml(r.action)}</span></td>
+        <td style="text-align:right;" class="${r.inv >= 0 ? 'trend-up' : 'trend-down'}">${r.inv === 0 ? '—' : fmtSigned(r.inv)}</td>
+        <td style="text-align:right;">${r.val == null ? '—' : formatINR(r.val)}</td>
+        <td style="text-align:right;" class="${r.ret >= 0 ? 'trend-up' : 'trend-down'}">${r.ret === 0 ? '—' : fmtSigned(r.ret)}</td>
+        <td style="text-align:right;" class="${r.chg >= 0 ? 'trend-up' : 'trend-down'}">${r.chg === 0 ? '—' : fmtSigned(r.chg)}</td>
+        <td style="text-align:right;color:var(--text-muted);">${escapeHtml(r.source)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center; padding: 2rem; color: var(--text-muted);">No history available.</td></tr>';
+  }
+
+  modal.style.display = 'flex';
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.style.overflow = 'hidden';
+  }
+}
+
 function openInstrumentDetailModal(instrument, type) {
   const modal = document.getElementById('instrument-detail-modal');
   if (!modal) return;
 
   _activeInstrumentModalSymbol = instrument;
+
+  if (type === 'component') {
+    _renderComponentDetailModal(modal, instrument);
+    return;
+  }
+
+  // Restore standard chart/table headers when coming from a component modal.
+  const chartTitleEl = document.getElementById('instrument-chart-title');
+  if (chartTitleEl) chartTitleEl.innerHTML = 'Valuation vs Invested vs <span id="instrument-chart-price-label">LTP</span>';
+  const thDinv = document.getElementById('instrument-th-dinv');
+  const thRealized = document.getElementById('instrument-th-realized');
+  if (thDinv) thDinv.textContent = 'Δ Invested';
+  if (thRealized) thRealized.textContent = 'Realized (₹)';
 
   // 1. Lookup holding and historical tracking data
   let holding = null;
@@ -5213,8 +5617,11 @@ function openInstrumentDetailModal(instrument, type) {
     holding = (typeof latestEquity !== 'undefined' ? latestEquity : []).find(e => e.instrument === instrument);
     const stockObj = (typeof getStockHistoryKey === 'function' && getStockHistoryKey(instrument)) || historicalHoldings.stocks?.[instrument];
     history = stockObj?.history || null;
-    assetClassBadge = holding?.instrument?.endsWith('ETF') ? 'ETF' : 'STOCK';
-    sectorName = holding?.sector || 'Stock';
+    const isGold = typeof isGoldHolding === 'function' && isGoldHolding(holding || { instrument });
+    assetClassBadge = isGold
+      ? (/^SGB/i.test(instrument) ? 'SGB' : 'GOLD ETF')
+      : (holding?.instrument?.endsWith('ETF') ? 'ETF' : 'STOCK');
+    sectorName = isGold ? 'Gold' : (holding?.sector || 'Stock');
     qtyLabel = 'Qty';
     priceLabel = 'Price';
   } else {
@@ -5612,7 +6019,7 @@ function filterStocksTable() {
   const query = document.getElementById('stock-search').value.toLowerCase().trim();
   const sector = document.getElementById('stock-sector-filter').value;
 
-  const filtered = latestEquity.filter(s => {
+  const filtered = getNonGoldEquity().filter(s => {
     const matchesQuery = s.instrument.toLowerCase().includes(query) || s.sector.toLowerCase().includes(query);
     const matchesSector = (sector === 'ALL') || (s.sector === sector);
     return matchesQuery && matchesSector;
@@ -5628,7 +6035,7 @@ function reapplyStocksView() {
   if (!latestEquity) return;
   const query = (document.getElementById('stock-search')?.value || '').toLowerCase().trim();
   const sector = document.getElementById('stock-sector-filter')?.value || 'ALL';
-  const filtered = latestEquity.filter(s => {
+  const filtered = getNonGoldEquity().filter(s => {
     const mq = s.instrument.toLowerCase().includes(query) || s.sector.toLowerCase().includes(query);
     const ms = (sector === 'ALL') || (s.sector === sector);
     return mq && ms;
@@ -5673,7 +6080,7 @@ function sortStocks(colIdx) {
   const query = document.getElementById('stock-search').value.toLowerCase().trim();
   const sector = document.getElementById('stock-sector-filter').value;
   
-  const filtered = latestEquity.filter(s => {
+  const filtered = getNonGoldEquity().filter(s => {
     const matchesQuery = s.instrument.toLowerCase().includes(query) || s.sector.toLowerCase().includes(query);
     const matchesSector = (sector === 'ALL') || (s.sector === sector);
     return matchesQuery && matchesSector;
@@ -7316,6 +7723,7 @@ function renderMonthlyMovers(count = 1, startIndex = 0, endIndex = null) {
   // therefore never trigger this rule, so accumulated holdings like GOLDBEES
   // are unaffected; only true corporate actions are scaled.
   latestEquity.forEach(stock => {
+    if (isGoldHolding(stock)) return;
     const clean    = stock.instrument.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const stockKey = window._stockNameMap[clean] || stock.instrument;
     const hist     = historicalHoldings.stocks[stockKey];
@@ -7580,6 +7988,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
   Object.keys(stockHistory).forEach(symbol => {
     const stock = stockHistory[symbol];
     const history = stock.history;
+    const stockCat = (typeof isGoldHolding === 'function' && isGoldHolding({ instrument: symbol, sector: stock.sector })) ? 'Gold' : 'Stocks';
     for (let i = 1; i < history.length; i++) {
       const prev = history[i - 1];
       const curr = history[i];
@@ -7590,7 +7999,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
           trades.push({
             date: curr.date, instrument: symbol, type: 'BUY',
             quantity: qty, price: curr.ltp, total: curr.invested - prev.invested,
-            category: 'Stocks', assetCategory: 'Stocks', closed: true,
+            category: stockCat, assetCategory: stockCat, closed: true,
           });
         }
       }
@@ -7599,7 +8008,7 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
         trades.push({
           date: curr.date, instrument: symbol, type: 'SELL',
           quantity: sellQty, price: curr.ltp, total: sellQty * curr.ltp,
-          category: 'Stocks', assetCategory: 'Stocks', closed: true,
+          category: stockCat, assetCategory: stockCat, closed: true,
         });
       }
     }
@@ -7710,7 +8119,8 @@ function renderTradingActivityLog(count = 12, startIndex = 0, endIndex = null) {
     const folded = (typeof _isTxnFolded === 'function') ? _isTxnFolded(t, _fbBaseDateForLog) : (t.date <= _fbBaseDateForLog);
     const typeLabel = t.type === 'split' ? 'SPLIT' : t.type === 'bonus' ? 'BONUS' : t.type === 'sell' ? 'SELL' : 'BUY';
     const isMf = t.assetClass === 'mf';
-    const unifiedCat = isMf ? 'Mutual Funds' : 'Stocks';
+    const isGold = !isMf && (typeof isGoldHolding === 'function') && isGoldHolding({ instrument: t.instrument, sector: t.sector });
+    const unifiedCat = isMf ? 'Mutual Funds' : isGold ? 'Gold' : 'Stocks';
     trades.push({
       date: t.date, instrument: t.instrument, type: typeLabel,
       quantity: t.qty, price: t.price, total: t.amount,
@@ -9678,45 +10088,153 @@ function toggleUpdateLog() {
 // SGB tranches + gold ETFs live inside latestEquity for pricing; surface them
 // as an explicit section with their own table and value-over-time chart.
 let goldValueChart = null;
-function renderGoldSection() {
-  const body = document.getElementById('gold-holdings-body');
-  if (!body) return;
-  const holdings = (latestEquity || []).filter(s => isGoldHolding(s));
-  let totInv = 0, totVal = 0, totQty = 0;
-  const rows = holdings
-    .sort((a, b) => b.cur_val - a.cur_val)
-    .map(h => {
-      totInv += h.invested || 0; totVal += h.cur_val || 0;
-      totQty += Number(h.qty) || 0;
-      const pnl = (h.cur_val || 0) - (h.invested || 0);
-      const pct = h.invested > 0 ? (pnl / h.invested) * 100 : 0;
-      const cls = pnl >= 0 ? 'trend-up' : 'trend-down';
-      return `<tr>
-        <td>${escapeHtml(h.instrument)}</td>
-        <td style="text-align:right;">${h.qty}</td>
-        <td style="text-align:right;">${formatINR(h.invested)}</td>
-        <td style="text-align:right;">${formatINR(h.cur_val)}</td>
-        <td style="text-align:right;" class="${cls}">${pnl >= 0 ? '+' : ''}${formatINR(pnl)}</td>
-        <td style="text-align:right;" class="${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%</td>
-      </tr>`;
-    });
+let goldSortColumn = 6;
+let goldSortAsc = false;
 
-  if (holdings.length > 0) {
-    const totPnl = totVal - totInv;
-    const totPct = totInv > 0 ? (totPnl / totInv) * 100 : 0;
-    const totCls = totPnl >= 0 ? 'trend-up' : 'trend-down';
-    rows.push(`
-      <tr style="border-top: 1px solid rgba(255, 255, 255, 0.12); font-weight: 700;">
+function _goldTypeOf(h) {
+  return /^SGB/i.test(h?.instrument || '') ? 'SGB' : 'Gold ETF';
+}
+
+function _getFilteredGoldHoldings() {
+  const query = (document.getElementById('gold-search')?.value || '').toLowerCase().trim();
+  const typeFilter = document.getElementById('gold-type-filter')?.value || 'ALL';
+  return getGoldEquity().filter(h => {
+    const t = _goldTypeOf(h);
+    const mq = (h.instrument || '').toLowerCase().includes(query) || t.toLowerCase().includes(query);
+    const mt = (typeFilter === 'ALL') || (t === typeFilter);
+    return mq && mt;
+  });
+}
+
+function _goldSortGetter(colIdx) {
+  return (h) => {
+    const avgCost = h.avg_cost != null ? h.avg_cost : (h.qty > 0 ? (h.invested || 0) / h.qty : 0);
+    const pnl = (h.cur_val || 0) - (h.invested || 0);
+    const gainPct = h.invested > 0 ? (pnl / h.invested) * 100 : 0;
+    switch (colIdx) {
+      case 0: return h.instrument || '';
+      case 1: return _goldTypeOf(h);
+      case 2: return h.qty || 0;
+      case 3: return h.ltp || 0;
+      case 4: return avgCost;
+      case 5: return h.invested || 0;
+      case 6: return h.cur_val || 0;
+      case 7: return pnl;
+      case 8: return gainPct;
+      case 9: return holdingXIRR(h, 'stock') ?? -Infinity;
+      case 10: return h.priceAsOf ?? -Infinity;
+      default: return h.cur_val || 0;
+    }
+  };
+}
+
+function renderGoldHoldingsTable(data) {
+  const body = document.getElementById('gold-holdings-body');
+  const foot = document.getElementById('gold-holdings-foot');
+  if (!body) return;
+
+  const latestGoldAsOf = getGoldEquity().reduce((m, x) => Math.max(m, x.priceAsOf || 0), 0);
+  let totInv = 0, totVal = 0, totQty = 0;
+
+  const rowsHtml = data.map(h => {
+    const qty = Number(h.qty) || 0;
+    const inv = h.invested || 0;
+    const val = h.cur_val || 0;
+    const ltp = h.ltp || (qty > 0 ? val / qty : 0);
+    const avgCost = h.avg_cost != null ? h.avg_cost : (qty > 0 ? inv / qty : 0);
+    const pnl = val - inv;
+    const pct = inv > 0 ? (pnl / inv) * 100 : 0;
+    const xirr = typeof holdingXIRR === 'function' ? holdingXIRR(h, 'stock') : null;
+    const noLive = typeof hasLivePriceSource === 'function' && !hasLivePriceSource(h.instrument);
+    const staleQuote = !noLive && (
+      (h.priceAsOf && latestGoldAsOf && (latestGoldAsOf - h.priceAsOf) > 5 * 24 * 60 * 60 * 1000) ||
+      String(h.lastRefreshDate || '').includes('(stale)')
+    );
+    const hasHistory = !!(
+      (typeof getStockHistoryKey === 'function' && getStockHistoryKey(h.instrument)) ||
+      historicalHoldings?.stocks?.[h.instrument]
+    );
+    const cls = pnl >= 0 ? 'trend-up' : 'trend-down';
+    const typeLabel = _goldTypeOf(h);
+
+    totInv += inv;
+    totVal += val;
+    totQty += qty;
+
+    return `<tr class="holdings-row${noLive ? ' stale-row' : ''}"${hasHistory ? ` onclick="openInstrumentDetailModal('${escapeAttr(h.instrument)}','stock')" title="Click to view history"` : ''} style="${noLive ? 'opacity:0.65;' : ''}${hasHistory ? 'cursor:pointer;' : ''}">
+      <td class="instrument-cell">
+        ${hasHistory ? '<span class="row-expand-icon">▶</span>' : ''}${escapeHtml(h.instrument)}
+        ${noLive ? '<span title="No live price source — price shown is from snapshot" style="font-size:0.7rem;color:var(--text-muted);margin-left:4px;">(stale)</span>' : (staleQuote ? '<span title="Quote is stale (>5 days behind market)" style="font-size:0.7rem;color:var(--accent-amber,#f59e0b);margin-left:4px;">(stale)</span>' : '')}
+      </td>
+      <td><span class="sector-tag">${escapeHtml(typeLabel)}</span></td>
+      <td style="text-align:right;">${qty.toLocaleString()}</td>
+      <td style="text-align:right;">₹${ltp.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+      <td style="text-align:right;">₹${avgCost.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+      <td style="text-align:right;">${formatINR(inv)}</td>
+      <td style="text-align:right;">${formatINR(val)}</td>
+      <td style="text-align:right;" class="${cls}">${pnl >= 0 ? '+' : ''}${formatINR(pnl)}</td>
+      <td style="text-align:right;" class="${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</td>
+      <td style="text-align:right;" class="${xirr == null ? '' : (xirr >= 0 ? 'trend-up' : 'trend-down')}">${xirr == null ? '—' : (xirr >= 0 ? '+' : '') + (xirr * 100).toFixed(2) + '%'}</td>
+      <td style="text-align:right;">${escapeHtml(typeof formatPriceAsOf === 'function' ? formatPriceAsOf(h.priceAsOf) : '—')}</td>
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = rowsHtml || '<tr><td colspan="11" style="text-align:center;color:var(--text-muted);padding:1.5rem;">No matching gold holdings.</td></tr>';
+
+  if (foot) {
+    if (data.length > 0) {
+      const totPnl = totVal - totInv;
+      const totPct = totInv > 0 ? (totPnl / totInv) * 100 : 0;
+      const totCls = totPnl >= 0 ? 'trend-up' : 'trend-down';
+      foot.innerHTML = `<tr>
         <td>Total</td>
+        <td></td>
         <td style="text-align:right;">${totQty.toLocaleString('en-IN')}</td>
+        <td></td>
+        <td></td>
         <td style="text-align:right;">${formatINR(totInv)}</td>
         <td style="text-align:right;">${formatINR(totVal)}</td>
         <td style="text-align:right;" class="${totCls}">${totPnl >= 0 ? '+' : ''}${formatINR(totPnl)}</td>
-        <td style="text-align:right;" class="${totCls}">${totPct >= 0 ? '+' : ''}${totPct.toFixed(1)}%</td>
-      </tr>
-    `);
+        <td style="text-align:right;" class="${totCls}">${totPct >= 0 ? '+' : ''}${totPct.toFixed(2)}%</td>
+        <td></td>
+        <td></td>
+      </tr>`;
+    } else {
+      foot.innerHTML = '';
+    }
   }
-  body.innerHTML = rows.join('') || '<tr><td colspan="6" style="color:var(--text-muted);">No gold holdings.</td></tr>';
+}
+
+function filterGoldTable() {
+  reapplyGoldView();
+}
+
+function reapplyGoldView() {
+  if (!latestEquity) return;
+  const filtered = _sortRowsByGetter(_getFilteredGoldHoldings(), _goldSortGetter(goldSortColumn), goldSortAsc);
+  renderGoldHoldingsTable(filtered);
+}
+
+function sortGold(colIdx) {
+  if (goldSortColumn === colIdx) {
+    goldSortAsc = !goldSortAsc;
+  } else {
+    goldSortColumn = colIdx;
+    goldSortAsc = colIdx <= 1;
+  }
+  _syncTableSortHeaders('#gold-holdings-table', goldSortColumn, goldSortAsc);
+  reapplyGoldView();
+}
+
+function renderGoldSection() {
+  const holdings = getGoldEquity();
+  goldSortColumn = 6;
+  goldSortAsc = false;
+  _syncTableSortHeaders('#gold-holdings-table', goldSortColumn, goldSortAsc);
+  reapplyGoldView();
+
+  const totInv = holdings.reduce((s, h) => s + (h.invested || 0), 0);
+  const totVal = holdings.reduce((s, h) => s + (h.cur_val || 0), 0);
 
   const badge = document.getElementById('gold-total-badge');
   if (badge) {

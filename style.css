@@ -793,14 +793,53 @@ th:hover {
   color: var(--text-primary);
 }
 
-th.sort-asc::after {
+th:has(> .th-sort-btn) {
+  padding: 0;
+}
+
+.th-sort-btn {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 24px;
+  padding: 0.75rem 1rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+th.th-right .th-sort-btn {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.th-sort-btn:focus-visible {
+  outline: 2px solid var(--accent-indigo);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+th.sort-asc:not(:has(> .th-sort-btn))::after,
+th.sort-asc > .th-sort-btn::after {
   content: ' ↑';
   color: var(--accent-indigo);
 }
 
-th.sort-desc::after {
+th.sort-desc:not(:has(> .th-sort-btn))::after,
+th.sort-desc > .th-sort-btn::after {
   content: ' ↓';
   color: var(--accent-indigo);
+}
+
+tfoot tr td {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: none;
+  font-weight: 700;
 }
 
 td {
@@ -1364,6 +1403,8 @@ tr:hover td {
   #fixed-income-table td:first-child,
   #gold-holdings-table th:first-child,
   #gold-holdings-table td:first-child,
+  .nps-summary-table th:first-child,
+  .nps-summary-table td:first-child,
   #xray-recommendations-table th:first-child,
   #xray-recommendations-table td:first-child {
     position: sticky !important;
@@ -1380,6 +1421,9 @@ tr:hover td {
   table.data-table th:first-child,
   #stocks-table th:first-child,
   #mfs-table th:first-child,
+  #fixed-income-table th:first-child,
+  #gold-holdings-table th:first-child,
+  .nps-summary-table th:first-child,
   #xray-recommendations-table th:first-child {
     z-index: 20 !important;
     background: #111827 !important;
@@ -1399,6 +1443,9 @@ tr:hover td {
   .nps-summary-table td {
     padding: 0.4rem 0.5rem;
     white-space: nowrap;
+  }
+  .nps-summary-table th .th-sort-btn {
+    padding: 0.4rem 0.5rem;
   }
   
   /* Tax calculator */
