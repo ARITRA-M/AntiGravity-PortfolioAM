@@ -124,4 +124,25 @@ test('MF scheme matcher picks exact IDCW scheme over Growth scheme when requeste
   assert.strictEqual(exact.schemeCode, 120044);
 });
 
+test('canonicalStockSector merges ETFs/Gold and canonicalMfCategory merges International variants', () => {
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const ctx = { dynamicStockSectors: {} };
+  vm.createContext(ctx);
+  vm.runInContext(appSrc.match(/const SECTOR_MAP = \{[\s\S]*?\n\};/)[0], ctx);
+  vm.runInContext(appSrc.match(/function canonicalStockSector[\s\S]*?\n\}/)[0], ctx);
+  vm.runInContext(appSrc.match(/function canonicalMfCategory[\s\S]*?\n\}/)[0], ctx);
+
+  assert.strictEqual(ctx.canonicalStockSector('Banking & Financial Services (ETF)', 'BANKIETF'), 'Banking & Financial Services');
+  assert.strictEqual(ctx.canonicalStockSector('Consumer Goods & FMCG (ETF)', 'FMCGIETF'), 'Consumer Goods & FMCG');
+  assert.strictEqual(ctx.canonicalStockSector('Gold Commodity (ETF)', 'GOLDBEES'), 'Gold');
+  assert.strictEqual(ctx.canonicalStockSector('Sovereign Gold Bonds', 'SGBAUG28V'), 'Gold');
+  assert.strictEqual(ctx.canonicalStockSector('Other Equities', 'SGBJUL28IV'), 'Gold');
+  assert.strictEqual(ctx.canonicalStockSector('Other Equities', '716GS2050'), 'Government Bonds');
+  assert.strictEqual(ctx.canonicalStockSector('Other Equities', 'DMART'), 'Consumer Goods & FMCG');
+
+  assert.strictEqual(ctx.canonicalMfCategory('Equity: International / FoF'), 'Equity : International');
+  assert.strictEqual(ctx.canonicalMfCategory('Equity: Small Cap'), 'Equity : Small Cap');
+  assert.strictEqual(ctx.canonicalMfCategory('Debt: Liquid'), 'Debt : Liquid');
+});
+
 console.log(`\n${passed} new scrip tests passed\n`);

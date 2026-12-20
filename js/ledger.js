@@ -373,8 +373,9 @@ function deriveHoldings(base, txns) {
     // frozenBase stores basePrice (freeze-date price), not ltp — seed from it so a
     // cold derivation (no prevEq to restore live prices) still values correctly.
     const px = s.ltp ?? s.basePrice ?? 0;
+    const sec = (typeof canonicalStockSector === 'function') ? canonicalStockSector(s.sector, s.instrument) : s.sector;
     eq.set(s.instrument, {
-      instrument: s.instrument, sector: s.sector, qty: s.qty,
+      instrument: s.instrument, sector: sec, qty: s.qty,
       avg_cost: s.avg_cost, ltp: px, invested: s.invested,
       cur_val: s.qty * px, pnl: s.qty * px - s.invested,
       // gain_pct is a PERCENTAGE (e.g. 5.33, not 0.0533) everywhere in the app —
@@ -389,8 +390,9 @@ function deriveHoldings(base, txns) {
   });
   (base.mf || []).forEach(f => {
     const px = f.price ?? f.basePrice ?? 0;
+    const st = (typeof canonicalMfCategory === 'function') ? canonicalMfCategory(f.scheme_type) : f.scheme_type;
     mf.set(f.scheme, {
-      scheme: f.scheme, scheme_type: f.scheme_type, qty: f.qty,
+      scheme: f.scheme, scheme_type: st, qty: f.qty,
       avg_nav: f.avg_nav, price: px, invested: f.invested,
       cur_val: f.qty * px, pnl: f.qty * px - f.invested,
       gain_pct: f.invested > 0 ? (f.qty * px - f.invested) / f.invested * 100 : 0,
@@ -442,7 +444,8 @@ function applyStockTxn(eq, t, qty, price, amount) {
   } else { // buy
     if (!h) {
       const canon = canonicalInstrument(t.instrument, 'stock');
-      const sec = t.sector || (typeof dynamicStockSectors !== 'undefined' && (dynamicStockSectors[canon] || dynamicStockSectors[t.instrument])) || (typeof SECTOR_MAP !== 'undefined' && (SECTOR_MAP[canon] || SECTOR_MAP[t.instrument])) || 'Other Equities';
+      const rawSec = t.sector || (typeof dynamicStockSectors !== 'undefined' && (dynamicStockSectors[canon] || dynamicStockSectors[t.instrument])) || (typeof SECTOR_MAP !== 'undefined' && (SECTOR_MAP[canon] || SECTOR_MAP[t.instrument])) || 'Other Equities';
+      const sec = (typeof canonicalStockSector === 'function') ? canonicalStockSector(rawSec, canon) : rawSec;
       h = {
         instrument: t.instrument,
         sector: sec,
@@ -471,7 +474,8 @@ function applyMfTxn(mf, t, qty, price, amount) {
     if (h.qty <= 1e-9) { h.qty = 0; }
   } else {
     if (!h) {
-      const cat = t.category || (typeof dynamicMfCategories !== 'undefined' && dynamicMfCategories[t.instrument]) || 'Other';
+      const rawCat = t.category || (typeof dynamicMfCategories !== 'undefined' && dynamicMfCategories[t.instrument]) || 'Other';
+      const cat = (typeof canonicalMfCategory === 'function') ? canonicalMfCategory(rawCat) : rawCat;
       h = {
         scheme: t.instrument, scheme_type: cat,
         qty: 0, avg_nav: price, price: price, invested: 0, realized_pnl: 0,
@@ -637,7 +641,8 @@ function rebuildHoldingHistoryFromLedger() {
       const qty = Number(t.qty) || 0, price = Number(t.price) || 0;
       const amount = t.amount != null ? Number(t.amount) : qty * price;
       if (t.assetClass === 'mf') {
-        const cat = t.category || (typeof dynamicMfCategories !== 'undefined' && dynamicMfCategories[t.instrument]) || 'Other';
+        const rawCat = t.category || (typeof dynamicMfCategories !== 'undefined' && dynamicMfCategories[t.instrument]) || 'Other';
+      const cat = (typeof canonicalMfCategory === 'function') ? canonicalMfCategory(rawCat) : rawCat;
         const st = mfState[t.instrument] || (mfState[t.instrument] =
           { qty: 0, invested: 0, avg_nav: price, scheme_type: cat });
         if (t.type === 'sell') {

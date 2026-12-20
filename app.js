@@ -24,7 +24,7 @@ window.lastRefreshReport = null;
 // Gold is tracked as regular stock holdings (SGB / GOLDBEES) so live prices refresh
 // them like any other stock, but their value belongs to the "Gold" net-worth bucket,
 // not "Stocks (Equity)" — split out anywhere the two are computed from latestEquity.
-const GOLD_SECTORS = new Set(['Sovereign Gold Bonds', 'Gold Commodity (ETF)']);
+const GOLD_SECTORS = new Set(['Gold', 'Sovereign Gold Bonds', 'Gold Commodity (ETF)']);
 // Also match by instrument name — some SGB tranches carry a stale/incorrect
 // `sector` tag (seen as "Other Equities" for a couple of tranches), which would
 // otherwise silently exclude them from gold-specific handling (net-worth split,
@@ -504,7 +504,7 @@ const SECTOR_MAP = {
   MOTHERSON: 'Automobile & Ancillaries', TVSMOTOR: 'Automobile & Ancillaries',
   UNOMINDA: 'Automobile & Ancillaries', AXISBANK: 'Banking & Financial Services',
   BAJFINANCE: 'Banking & Financial Services', BANKBARODA: 'Banking & Financial Services',
-  BANKIETF: 'Banking & Financial Services (ETF)', FEDERALBNK: 'Banking & Financial Services',
+  BANKIETF: 'Banking & Financial Services', FEDERALBNK: 'Banking & Financial Services',
   HDFCBANK: 'Banking & Financial Services', HDFCLIFE: 'Insurance', ICICIBANK: 'Banking & Financial Services',
   ICICIGI: 'Insurance', ICICIPRULI: 'Insurance', ICICILIFE: 'Insurance', KARURVYSYA: 'Banking & Financial Services',
   KOTAKBANK: 'Banking & Financial Services', MFSL: 'Banking & Financial Services',
@@ -513,18 +513,18 @@ const SECTOR_MAP = {
   'MINDSPACE-RR': 'Real Estate (REIT)', 'NXST-RR': 'Real Estate (REIT)', OBEROIRLTY: 'Real Estate & Construction',
   PHOENIXLTD: 'Real Estate & Construction', PRESTIGE: 'Real Estate & Construction',
   BRITANNIA: 'Consumer Goods & FMCG', COLPAL: 'Consumer Goods & FMCG',
-  FMCGIETF: 'Consumer Goods & FMCG (ETF)', ITC: 'Consumer Goods & FMCG', MARICO: 'Consumer Goods & FMCG',
+  FMCGIETF: 'Consumer Goods & FMCG', ITC: 'Consumer Goods & FMCG', MARICO: 'Consumer Goods & FMCG',
   NESTLEIND: 'Consumer Goods & FMCG', TATACONSUM: 'Consumer Goods & FMCG', VBL: 'Consumer Goods & FMCG',
   COFORGE: 'IT & Software Services', HCLTECH: 'IT & Software Services', INFY: 'IT & Software Services',
   KPITTECH: 'IT & Software Services', MPHASIS: 'IT & Software Services', OFSS: 'IT & Software Services',
   PERSISTENT: 'IT & Software Services', TCS: 'IT & Software Services', BHARTIARTL: 'Telecommunication Services',
   CIEINDIA: 'Industrial Engineering', COALINDIA: 'Energy & Mining', LT: 'Engineering & Construction',
   ONGC: 'Energy & Mining', PIDILITIND: 'Chemicals & Adhesives', SIEMENS: 'Industrial Engineering',
-  TATASTEEL: 'Metals & Mining', TITAN: 'Consumer Goods & FMCG', CASTROLIND: 'Energy & Mining',
-  GOLDBEES: 'Gold Commodity (ETF)', SGBAUG28V: 'Sovereign Gold Bonds',
-  SGBJUL28IV: 'Sovereign Gold Bonds', SGBSEP28VI: 'Sovereign Gold Bonds',
-  'SGBJUL28IV-GB': 'Sovereign Gold Bonds', 'SGBSEP28VI-GB': 'Sovereign Gold Bonds',
-  '716GS2050-GS': 'Government Bonds', '738REC27TF': 'Corporate Bonds', TVSMNCRPS: 'Debt Instrument',
+  TATASTEEL: 'Metals & Mining', TITAN: 'Consumer Goods & FMCG', DMART: 'Consumer Goods & FMCG', CASTROLIND: 'Energy & Mining',
+  GOLDBEES: 'Gold', SGBAUG28V: 'Gold',
+  SGBJUL28IV: 'Gold', SGBSEP28VI: 'Gold',
+  'SGBJUL28IV-GB': 'Gold', 'SGBSEP28VI-GB': 'Gold',
+  '716GS2050': 'Government Bonds', '716GS2050-GS': 'Government Bonds', '738REC27TF': 'Corporate Bonds', TVSMNCRPS: 'Debt Instrument',
   ENRIN: 'Industrial Engineering',
 
   // ── Legacy / exited holdings (major, confidently-classifiable) ──
@@ -602,6 +602,47 @@ const MARKET_CAP_MAP = {
   'Oberoi Realty Ltd.': 'Mid Cap', SOBHA: 'Mid Cap', SUNTECK: 'Small Cap',
   HINDALCO: 'Large Cap',
 };
+
+// Merge duplicate ETF/Gold sector labels into canonical sector names and resolve
+// stale 'Other Equities' tags when SECTOR_MAP has an explicit classification.
+function canonicalStockSector(sector, instrument) {
+  const ticker = String(instrument || '').trim();
+  const mapped = (typeof dynamicStockSectors !== 'undefined' && dynamicStockSectors[ticker]) ||
+    (typeof SECTOR_MAP !== 'undefined' && SECTOR_MAP[ticker]) || null;
+  let sec = String(sector || '').trim();
+  if (!sec || sec === 'Other Equities') {
+    if (mapped) sec = mapped;
+  }
+  if (!sec) return 'Other Equities';
+  if (sec === 'Sovereign Gold Bonds' || sec === 'Gold Commodity (ETF)' || sec === 'Gold (ETF)') return 'Gold';
+  sec = sec.replace(/\s*\(ETF\)\s*$/i, '').trim();
+  if (sec === 'Gold Commodity') return 'Gold';
+  return sec || 'Other Equities';
+}
+
+// Merge duplicate MF category spellings (e.g. 'Equity: International / FoF' → 'Equity : International').
+function canonicalMfCategory(cat) {
+  let c = String(cat || '').trim();
+  if (!c) return 'Other';
+  c = c.replace(/^(Equity|Debt|Hybrid)\s*:\s*/i, (_, g) => g.charAt(0).toUpperCase() + g.slice(1).toLowerCase() + ' : ');
+  if (/^Equity\s*:\s*International(\s*\/\s*FoF)?$/i.test(c)) return 'Equity : International';
+  return c;
+}
+
+function normalizeAllHoldingCategories() {
+  (latestEquity || []).forEach(s => { s.sector = canonicalStockSector(s.sector, s.instrument); });
+  (latestMf || []).forEach(f => { f.scheme_type = canonicalMfCategory(f.scheme_type); });
+  if (historicalHoldings?.stocks) {
+    Object.entries(historicalHoldings.stocks).forEach(([k, s]) => {
+      s.sector = canonicalStockSector(s.sector, s.instrument || k);
+    });
+  }
+  if (historicalHoldings?.mfs) {
+    Object.values(historicalHoldings.mfs).forEach(m => {
+      m.category = canonicalMfCategory(m.category);
+    });
+  }
+}
 
 // ── History fragment stitching ───────────────────────────────────────────────
 // The source workbook changed naming conventions over time, splitting a single
@@ -1269,6 +1310,7 @@ function recomputePortfolioFromLiveData() {
 
   // Recompute thisMonthGain for all stocks/MFs: (current price - uploaded price) * qty.
   // For new holdings (added via ledger), basePrice=0 so gain = full market value.
+  normalizeAllHoldingCategories();
   latestEquity.forEach(s => { s.thisMonthGain = (s.ltp   - (s.basePrice ?? 0)) * s.qty; });
   latestMf.forEach(f =>    { f.thisMonthGain = (f.price - (f.basePrice ?? 0)) * f.qty; });
 
@@ -4787,6 +4829,7 @@ function initStocksTab() {
   if (sectorChart) sectorChart.destroy();
   if (capChart) capChart.destroy();
   _collapseStockHistory();
+  normalizeAllHoldingCategories();
 
   // Normalize gain_pct: compute from pnl/invested if missing or zero
   latestEquity.forEach(s => {
@@ -5671,6 +5714,7 @@ function initMfsTab() {
   // Destroy existing charts before re-creating
   if (mfCategoryChart) mfCategoryChart.destroy();
   _collapseMfHistory();
+  normalizeAllHoldingCategories();
 
   // 1. Stacked Bar Chart — MF Category Allocation over Time
   // Aggregate cur_val by category per date from historical MF data
@@ -5729,7 +5773,7 @@ function initMfsTab() {
         return months[parseInt(parts[1], 10) - 1] + ' ' + parts[0];
       }),
       datasets: catOrder.map((cat, idx) => ({
-        label: cat.replace('Equity : ', ''),
+        label: cat.replace(/^(Equity|Debt|Hybrid)\s*:\s*/i, ''),
         data: sortedDates.map(d => ((dateCategoryMap[d][cat] || 0) / 100000)),
         backgroundColor: categoryColors[cat] || `hsla(${idx * 45}, 70%, 60%, 0.8)`,
         borderWidth: 1,
@@ -5826,7 +5870,7 @@ function renderMfsTable(data) {
     return `
     <tr class="holdings-row"${hasHistory ? ` onclick="toggleMfRowHistory(this,'${escapeAttr(f.scheme)}')" title="Click to view history" style="cursor:pointer;"` : ''}>
       <td class="instrument-cell" title="${escapeAttr(f.scheme)}">${hasHistory ? '<span class="row-expand-icon">▶</span>' : ''}${escapeHtml(f.scheme)}</td>
-      <td><span class="category-tag">${escapeHtml(f.scheme_type.replace('Equity : ', ''))}</span></td>
+      <td><span class="category-tag">${escapeHtml(f.scheme_type.replace(/^(Equity|Debt|Hybrid)\s*:\s*/i, ''))}</span></td>
       <td style="text-align: right;">${f.qty.toLocaleString()}</td>
       <td style="text-align: right;">₹${f.price.toLocaleString(undefined, {maximumFractionDigits:4})}</td>
       <td style="text-align: right;">₹${f.avg_nav.toLocaleString(undefined, {maximumFractionDigits:4})}</td>
@@ -8362,26 +8406,26 @@ async function selectMfScheme(schemeCode, schemeName) {
     }
 
     const rawCat = (data?.meta?.scheme_category || schemeName || '').toLowerCase();
-    let cat = 'Equity: Flexi Cap';
-    if (rawCat.includes('small cap') || rawCat.includes('smallcap')) cat = 'Equity: Small Cap';
-    else if (rawCat.includes('mid cap') || rawCat.includes('midcap')) cat = 'Equity: Mid Cap';
-    else if (rawCat.includes('large & mid') || rawCat.includes('large and mid')) cat = 'Equity: Large & Mid Cap';
-    else if (rawCat.includes('large cap') || rawCat.includes('largecap') || rawCat.includes('bluechip') || rawCat.includes('frontline')) cat = 'Equity: Large Cap';
-    else if (rawCat.includes('flexi cap') || rawCat.includes('flexicap')) cat = 'Equity: Flexi Cap';
-    else if (rawCat.includes('multi cap') || rawCat.includes('multicap')) cat = 'Equity: Multi Cap';
-    else if (rawCat.includes('focused')) cat = 'Equity: Focused';
-    else if (rawCat.includes('elss') || rawCat.includes('tax')) cat = 'Equity: ELSS (Tax Saving)';
-    else if (rawCat.includes('index') || rawCat.includes('nifty') || rawCat.includes('sensex')) cat = 'Equity: Index Funds';
-    else if (rawCat.includes('sectoral') || rawCat.includes('thematic') || rawCat.includes('technology') || rawCat.includes('pharma') || rawCat.includes('banking') || rawCat.includes('infrastructure')) cat = 'Equity: Sectoral/Thematic';
-    else if (rawCat.includes('overseas') || rawCat.includes('global') || rawCat.includes('international') || rawCat.includes('us ') || rawCat.includes('nasdaq') || rawCat.includes('china')) cat = 'Equity: International / FoF';
-    else if (rawCat.includes('liquid')) cat = 'Debt: Liquid';
-    else if (rawCat.includes('overnight')) cat = 'Debt: Overnight';
-    else if (rawCat.includes('short duration') || rawCat.includes('low duration') || rawCat.includes('money market')) cat = 'Debt: Short Duration';
-    else if (rawCat.includes('corporate bond')) cat = 'Debt: Corporate Bond';
-    else if (rawCat.includes('banking and psu') || rawCat.includes('banking & psu')) cat = 'Debt: Banking & PSU';
-    else if (rawCat.includes('arbitrage')) cat = 'Hybrid: Arbitrage';
-    else if (rawCat.includes('balanced') || rawCat.includes('aggressive') || rawCat.includes('dynamic asset')) cat = 'Hybrid: Aggressive / Balanced';
-    else if (rawCat.includes('multi asset')) cat = 'Hybrid: Multi Asset';
+    let cat = 'Equity : Flexi Cap';
+    if (rawCat.includes('small cap') || rawCat.includes('smallcap')) cat = 'Equity : Small Cap';
+    else if (rawCat.includes('mid cap') || rawCat.includes('midcap')) cat = 'Equity : Mid Cap';
+    else if (rawCat.includes('large & mid') || rawCat.includes('large and mid')) cat = 'Equity : Large & Mid Cap';
+    else if (rawCat.includes('large cap') || rawCat.includes('largecap') || rawCat.includes('bluechip') || rawCat.includes('frontline')) cat = 'Equity : Large Cap';
+    else if (rawCat.includes('flexi cap') || rawCat.includes('flexicap')) cat = 'Equity : Flexi Cap';
+    else if (rawCat.includes('multi cap') || rawCat.includes('multicap')) cat = 'Equity : Multi Cap';
+    else if (rawCat.includes('focused')) cat = 'Equity : Focused';
+    else if (rawCat.includes('elss') || rawCat.includes('tax')) cat = 'Equity : ELSS (Tax Saving)';
+    else if (rawCat.includes('index') || rawCat.includes('nifty') || rawCat.includes('sensex')) cat = 'Equity : Index Funds';
+    else if (rawCat.includes('sectoral') || rawCat.includes('thematic') || rawCat.includes('technology') || rawCat.includes('pharma') || rawCat.includes('banking') || rawCat.includes('infrastructure')) cat = 'Equity : Sectoral/Thematic';
+    else if (rawCat.includes('overseas') || rawCat.includes('global') || rawCat.includes('international') || rawCat.includes('us ') || rawCat.includes('nasdaq') || rawCat.includes('china')) cat = 'Equity : International';
+    else if (rawCat.includes('liquid')) cat = 'Debt : Liquid';
+    else if (rawCat.includes('overnight')) cat = 'Debt : Overnight';
+    else if (rawCat.includes('short duration') || rawCat.includes('low duration') || rawCat.includes('money market')) cat = 'Debt : Short Duration';
+    else if (rawCat.includes('corporate bond')) cat = 'Debt : Corporate Bond';
+    else if (rawCat.includes('banking and psu') || rawCat.includes('banking & psu')) cat = 'Debt : Banking & PSU';
+    else if (rawCat.includes('arbitrage')) cat = 'Hybrid : Arbitrage';
+    else if (rawCat.includes('balanced') || rawCat.includes('aggressive') || rawCat.includes('dynamic asset')) cat = 'Hybrid : Aggressive / Balanced';
+    else if (rawCat.includes('multi asset')) cat = 'Hybrid : Multi Asset';
     else if (rawCat.includes('gold') || rawCat.includes('silver') || rawCat.includes('commodity')) cat = 'Gold / Commodity';
 
     const catSelect = document.getElementById('txn-new-mf-category');
