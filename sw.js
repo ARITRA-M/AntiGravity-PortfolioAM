@@ -1,5 +1,5 @@
 // Service Worker for Portfolio Analytics PWA
-const CACHE_NAME = 'portfolio-analytics-v256';
+const CACHE_NAME = 'portfolio-analytics-v258';
 
 // Determine the base path - works on both local server (/) and GitHub Pages subpath
 const BASE_PATH = self.location.pathname.replace(/\/sw\.js$/, '') || '';
@@ -7,7 +7,9 @@ const BASE_PATH = self.location.pathname.replace(/\/sw\.js$/, '') || '';
 const ASSETS_TO_CACHE = [
   BASE_PATH + '/',
   BASE_PATH + '/index.html',
+  BASE_PATH + '/utpalaa.html',
   BASE_PATH + '/style.css',
+  BASE_PATH + '/css/utpalaa.css',
   BASE_PATH + '/app.js',
   BASE_PATH + '/auth.js',
   BASE_PATH + '/js/crypto.js',
@@ -15,6 +17,8 @@ const ASSETS_TO_CACHE = [
   BASE_PATH + '/js/ledger.js',
   BASE_PATH + '/js/export.js',
   BASE_PATH + '/js/assistant.js',
+  BASE_PATH + '/js/utpalaa-data.js',
+  BASE_PATH + '/js/utpalaa-dashboard.js',
   BASE_PATH + '/vendor/chart.umd.js',
   BASE_PATH + '/vendor/xlsx.core.min.js',
   BASE_PATH + '/manifest.json',
@@ -33,7 +37,10 @@ const NETWORK_FIRST_FILES = new Set([
   '/js/crypto.js',
   '/js/ledger.js',
   '/js/export.js',
+  '/js/utpalaa-data.js',
+  '/js/utpalaa-dashboard.js',
   '/index.html',
+  '/utpalaa.html',
   '/',
 ]);
 
@@ -41,6 +48,7 @@ const NETWORK_FIRST_FILES = new Set([
 // fetch latest in background (fine for stylesheets and vendor bundles).
 const STALE_WHILE_REVALIDATE_FILES = new Set([
   '/style.css',
+  '/css/utpalaa.css',
 ]);
 
 // Install event — cache all assets fresh from network
