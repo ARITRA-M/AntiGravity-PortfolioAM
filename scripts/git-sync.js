@@ -4,7 +4,7 @@ const { execSync, execFileSync } = require('child_process');
 
 const ALLOWED_SAVE_KEYS = new Set([
   'portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
-  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base',
+  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base', 'utpalaa',
 ]);
 
 function isEncryptedEnvelope(obj) {
@@ -134,6 +134,29 @@ function commitAndPush(repoDir, payload) {
     }
   }
   results.push(`Saved ${savedCount} data files`);
+
+  // Probe remote reachability before bumping sw.js or creating a local commit so
+  // repeated clicks while GitHub is unreachable don't create duplicate commits.
+  const probeOpts = {
+    cwd: repoDir,
+    encoding: 'utf-8',
+    timeout: 8000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  };
+  try {
+    execFileSync('git', ['ls-remote', '--heads', 'origin'], probeOpts);
+  } catch (probeErr) {
+    const rawMsg = String((probeErr && (probeErr.stderr || probeErr.message)) || '');
+    const isNetErr = probeErr?.code === 'ETIMEDOUT' || isTransientGitNetworkError(probeErr) || /ETIMEDOUT/i.test(rawMsg);
+    if (isNetErr) {
+      const err = new Error('GitHub is unreachable from this network (ETIMEDOUT). Encrypted data was saved locally — no duplicate commit created.');
+      err.statusCode = 504;
+      err.networkTimeout = true;
+      err.savedLocally = true;
+      throw err;
+    }
+  }
 
   const appJsPath = path.join(repoDir, 'app.js');
   const appContent = fs.readFileSync(appJsPath, 'utf-8');

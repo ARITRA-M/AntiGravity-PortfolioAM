@@ -895,16 +895,21 @@ function loadFromLocalStorage() {
 }
 
 // ── One-click "Commit" (saves data, bumps versions, git push) ──────────
-async function commitData() {
+async function commitData(opts = {}) {
   const btn = document.getElementById('commit-btn');
   const status = document.getElementById('upload-status');
   if (!portfolioSummary) {
     if (status) status.textContent = '⚠️ No data to commit. Upload an Excel file first.';
     return;
   }
-  // On non-localhost (PWA), try using the CF worker for direct GitHub commit
+  // On non-localhost (PWA), use the CF worker for direct GitHub commit.
+  // On localhost, try local git first and fall back to the CF worker if git times out / can't reach GitHub.
   const isLocal = window.location.hostname.includes('localhost') || window.location.hostname.includes('127.0.0.1') || window.location.hostname === '0.0.0.0' || window.location.hostname.endsWith('.local');
-  const commitUrl = isLocal ? '/api/commit-data' : (typeof WORKER_PROXY_URL !== 'undefined' && WORKER_PROXY_URL ? (WORKER_PROXY_URL.endsWith('/') ? WORKER_PROXY_URL.slice(0, -1) : WORKER_PROXY_URL) + '/api/commit-data' : null);
+  const workerBase = (typeof WORKER_PROXY_URL !== 'undefined' && WORKER_PROXY_URL)
+    ? (WORKER_PROXY_URL.endsWith('/') ? WORKER_PROXY_URL.slice(0, -1) : WORKER_PROXY_URL)
+    : null;
+  const useWorker = !isLocal || !!opts.forceWorker;
+  const commitUrl = useWorker ? (workerBase ? workerBase + '/api/commit-data' : null) : '/api/commit-data';
   
   if (!commitUrl) {
     if (status) status.textContent = '⚠️ Commit requires localhost or a configured Cloudflare Worker proxy.';
@@ -913,7 +918,7 @@ async function commitData() {
   
   try {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Committing...'; }
-    if (status) status.textContent = isLocal ? 'Committing to GitHub...' : 'Pushing to GitHub via Cloudflare...';
+    if (status) status.textContent = useWorker ? 'Pushing to GitHub via Cloudflare...' : 'Committing to GitHub...';
 
     // Encrypt every file before it touches disk / GitHub — the repo is
     // public, so plaintext must never be committed once encryption is on.
@@ -930,6 +935,11 @@ async function commitData() {
       ledger_balances: (typeof balances !== 'undefined' && balances) || [],
       ledger_frozen_base: (typeof frozenBase !== 'undefined' && frozenBase) || null,
     };
+    const uStateToCommit = (typeof UtpalaaData !== 'undefined') ? _getUtpalaaTrackerState() : null;
+    const committedUtpalaa = !!(uStateToCommit && Array.isArray(uStateToCommit.milestones) && uStateToCommit.milestones.length > 0);
+    if (committedUtpalaa) {
+      payload.utpalaa = uStateToCommit;
+    }
     if (typeof PortfolioCrypto === 'undefined' || !(await PortfolioCrypto.hasKey())) {
       throw new Error('Cannot commit unencrypted data — please unlock the dashboard with your password first.');
     }
@@ -938,7 +948,7 @@ async function commitData() {
     }
 
     const reqHeaders = { 'Content-Type': 'application/json' };
-    if (!isLocal) {
+    if (useWorker) {
       const savedSyncSecret = localStorage.getItem('ag_sync_secret');
       if (savedSyncSecret) reqHeaders['X-Sync-Secret'] = savedSyncSecret;
       const savedToken = localStorage.getItem('ag_github_token');
@@ -952,25 +962,41 @@ async function commitData() {
     });
 
     const data = await res.json();
+    const errText = String(data.error || '');
+    const isGitNetTimeout = !useWorker && !res.ok && (
+      data.networkTimeout ||
+      /ETIMEDOUT|could not resolve host|failed to connect|operation timed out|connection timed out|unreachable/i.test(errText)
+    );
+    if (isGitNetTimeout && workerBase) {
+      if (status) status.textContent = '🌐 GitHub timed out locally — retrying via Cloudflare Worker...';
+      return await commitData({ forceWorker: true });
+    }
     if (res.ok && data.success) {
       const todayStr = localDateStr();
       if (APP_VERSION !== todayStr) {
         console.log('APP_VERSION will be updated on next page load');
       }
-      if (status) status.textContent = '✅ ' + data.message;
+      if (status) {
+        status.textContent = (isLocal && useWorker)
+          ? '✅ Committed & pushed via Cloudflare Worker! (Local git timed out.)'
+          : '✅ ' + data.message;
+      }
       if (data.details) console.log('Commit details:', data.details.join(' | '));
       // Committed files now hold the appended periods — drop the local override.
       if (typeof clearBreakupOverride === 'function') clearBreakupOverride();
       // Local ledger == committed now, so clear the dirty flag. The next reload will
       // adopt the committed ledger files (keeping all devices in sync).
       if (typeof clearLedgerDirty === 'function') clearLedgerDirty();
+      if (committedUtpalaa && typeof UtpalaaData !== 'undefined') {
+        try { localStorage.removeItem(UtpalaaData.DIRTY_KEY); } catch (_) {}
+      }
     } else if (data.needsSyncSecret) {
       localStorage.removeItem('ag_sync_secret');
       const secretPrompt = prompt('Enter your Cloudflare Worker Sync Secret (SYNC_SECRET) to authorize this commit:');
       if (secretPrompt && secretPrompt.trim()) {
         localStorage.setItem('ag_sync_secret', secretPrompt.trim());
         if (status) status.textContent = 'Retrying commit with sync secret...';
-        return commitData();
+        return await commitData(useWorker ? { forceWorker: true } : {});
       } else {
         if (status) status.textContent = '❌ ' + (data.error || 'Sync secret required to commit via Cloudflare Worker.');
       }
@@ -1034,6 +1060,50 @@ async function fetchCommittedLedger() {
   return out;
 }
 
+// Fetch encrypted property tracker state (data/utpalaa.json) alongside the portfolio
+// files so main-app Real Estate summaries & Commits stay encrypted end-to-end.
+async function fetchUtpalaaState() {
+  if (typeof UtpalaaData === 'undefined') return null;
+  try {
+    if (localStorage.getItem(UtpalaaData.DIRTY_KEY) === '1') {
+      const raw = localStorage.getItem(UtpalaaData.STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.schemaVersion === UtpalaaData.SCHEMA_VERSION && Array.isArray(parsed.milestones)) {
+          window._utpalaaState = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch (_) {}
+
+  const _cb = Date.now();
+  try {
+    const r = await fetch(`data/utpalaa.json?${_cb}`, { credentials: 'same-origin' });
+    if (r.ok) {
+      const dec = await parsePortfolioJson(r);
+      if (dec && dec.schemaVersion === UtpalaaData.SCHEMA_VERSION) {
+        window._utpalaaState = dec;
+        try { localStorage.setItem(UtpalaaData.STORAGE_KEY, JSON.stringify(dec)); } catch (_) {}
+        return dec;
+      }
+    } else if (r.status === 404 && !window.__isGitHubPages && !(typeof isStaticMode === 'function' && isStaticMode())) {
+      const seedRes = await fetch(`/api/utpalaa-seed?${_cb}`, { credentials: 'same-origin' });
+      if (seedRes.ok) {
+        const seedData = await seedRes.json();
+        if (seedData && seedData.schemaVersion === UtpalaaData.SCHEMA_VERSION) {
+          window._utpalaaState = seedData;
+          try { localStorage.setItem(UtpalaaData.STORAGE_KEY, JSON.stringify(seedData)); } catch (_) {}
+          return seedData;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('fetchUtpalaaState failed:', err);
+  }
+  return window._utpalaaState || null;
+}
+
 async function loadData() {
   try {
     if (typeof Chart === 'undefined') {
@@ -1071,6 +1141,7 @@ async function loadData() {
       else {
       initializeLiveBaseline();
       try { await fetchCommittedLedger(); } catch (e) { console.warn('fetchCommittedLedger failed:', e); }
+      try { await fetchUtpalaaState(); } catch (e) { console.warn('fetchUtpalaaState failed:', e); }
       try { if (typeof integrateLedger === 'function') integrateLedger(); } catch (e) { console.error('integrateLedger failed:', e); }
 
       // Restore the persisted refresh report (Update Log + per-stock refresh
@@ -1170,6 +1241,7 @@ async function loadData() {
 
     initializeLiveBaseline();
     try { await fetchCommittedLedger(); } catch (e) { console.warn('fetchCommittedLedger failed:', e); }
+    try { await fetchUtpalaaState(); } catch (e) { console.warn('fetchUtpalaaState failed:', e); }
     if (typeof integrateLedger === 'function') integrateLedger();
 
 
@@ -1280,8 +1352,10 @@ function _computeLiveNetWorthComponents() {
   const liveBonds      = _liveOpaqueLakhs('Bonds');
   const liveCash       = _liveOpaqueLakhs('Cash');
   const liveCrypto     = _liveOpaqueLakhs('Crypto');
-  const liveReProp     = _liveOpaqueLakhs('RE-PROP') || 130.64;
-  const liveLoanHome   = _liveOpaqueLakhs('LOAN-HOME') || -116.90;
+  const _hasReProp     = Boolean(breakupSummary?.net_worth?.['Real Estate (Property)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'RE-PROP')));
+  const _hasLoanHome   = Boolean(breakupSummary?.net_worth?.['Home Loan (Liability)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'LOAN-HOME')));
+  const liveReProp     = _hasReProp ? _liveOpaqueLakhs('RE-PROP') : 130.64;
+  const liveLoanHome   = _hasLoanHome ? _liveOpaqueLakhs('LOAN-HOME') : -116.90;
 
   const liveTotalLakhs = liveStockLakhs + liveMfLakhs + liveGoldLakhs +
     liveNpsE + liveNpsC + liveNpsG + livePf + livePpf + liveBonds + liveCash + liveCrypto +
@@ -1730,6 +1804,10 @@ const initializedTabs = new Set();
 // switchTab()/tabInitMap on first visit. Eagerly building every tab's
 // charts/tables on load roughly quadrupled time-to-interactive on mobile.
 function initActiveTabOnly() {
+  if (typeof window !== 'undefined' && window.location && window.location.hash === '#home-loan-panel' && tabInitMap['fixed-income']) {
+    switchTab('fixed-income');
+    return;
+  }
   // Restore the last-viewed tab (mobile habit: users return to the same view).
   let saved = null;
   try { saved = localStorage.getItem(LS_PREFIX + 'last_tab'); } catch (_) {}
@@ -1810,8 +1888,10 @@ function switchTab(tabId) {
 // Update KPI Values
 function updateKpis() {
   document.getElementById('kpi-net-worth').innerText = formatLakhs(portfolioSummary.total_net_worth_lakhs);
-  const _rePropVal = _liveOpaqueLakhs('RE-PROP') || 119.18;
-  const _loanHomeVal = Math.abs(_liveOpaqueLakhs('LOAN-HOME') || -117.08);
+  const _hasRePropKpi   = Boolean(breakupSummary?.net_worth?.['Real Estate (Property)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'RE-PROP')));
+  const _hasLoanHomeKpi = Boolean(breakupSummary?.net_worth?.['Home Loan (Liability)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'LOAN-HOME')));
+  const _rePropVal = _hasRePropKpi ? _liveOpaqueLakhs('RE-PROP') : 119.18;
+  const _loanHomeVal = Math.abs(_hasLoanHomeKpi ? _liveOpaqueLakhs('LOAN-HOME') : -117.08);
   const _grossAssetsLakhs = portfolioSummary.total_net_worth_lakhs + _loanHomeVal;
   const elLeverage = document.getElementById('kpi-net-worth-leverage');
   if (elLeverage) {
@@ -4106,8 +4186,10 @@ function _getDynamicHomeLoanSchedule() {
     schedule.push({ period, propVal, disbursedBank, disbursedSelf, repaymentSelf, loanVal, equity, interestPaid: currentMonthInterest });
   });
   
-  const livePropVal = _liveOpaqueLakhs('RE-PROP') || 130.64;
-  const liveLoanValRaw = _liveOpaqueLakhs('LOAN-HOME') || -116.90;
+  const _hasRePropSched = Boolean(nw['Real Estate (Property)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'RE-PROP')));
+  const _hasLoanHomeSched = Boolean(nw['Home Loan (Liability)'] || (typeof balances !== 'undefined' && balances.some(b => b.component === 'LOAN-HOME')));
+  const livePropVal = _hasRePropSched ? _liveOpaqueLakhs('RE-PROP') : 130.64;
+  const liveLoanValRaw = _hasLoanHomeSched ? _liveOpaqueLakhs('LOAN-HOME') : -116.90;
   const liveLoanVal = Math.abs(liveLoanValRaw);
   
   const lastIdx = dates.length - 1;
@@ -4145,7 +4227,7 @@ function _getDynamicHomeLoanSchedule() {
   }
   
   const currentLiveInterest = poppedRow ? (poppedRow.interestPaid + ledgerSumLive) : (histIntLive + ledgerSumLive);
-  const liveRepaymentSelf = +(poppedRow ? poppedRow.repaymentSelf : (baseRepaymentSelf + pendingLoanRepaid)).toFixed(2);
+  const liveRepaymentSelf = +(poppedRow ? (poppedRow.repaymentSelf + pendingLoanRepaid) : (baseRepaymentSelf + pendingLoanRepaid)).toFixed(2);
   const liveDisbursedBank = +(liveLoanVal + liveRepaymentSelf).toFixed(2);
   const liveDisbursedSelf = +Math.max(0, livePropVal - liveDisbursedBank).toFixed(2);
   const liveEquity = +(livePropVal - liveLoanVal).toFixed(2);
@@ -4200,6 +4282,99 @@ function initHomeLoanSuite() {
 
   // 3. Render Home Loan Servicing Statement Table
   renderHomeLoanServicingTable(schedule);
+
+  // 4. Render slim Utpalaa extension summary & sync strip
+  _renderUtpalaaSyncStrip(current);
+}
+
+function _getUtpalaaTrackerState() {
+  if (typeof UtpalaaData === 'undefined') return null;
+  if (window._utpalaaState && window._utpalaaState.schemaVersion === UtpalaaData.SCHEMA_VERSION) {
+    return window._utpalaaState;
+  }
+  try {
+    const raw = localStorage.getItem(UtpalaaData.STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.schemaVersion === UtpalaaData.SCHEMA_VERSION) return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function _getUtpalaaTrackerMetrics() {
+  if (typeof UtpalaaData === 'undefined') return null;
+  const uState = _getUtpalaaTrackerState();
+  if (!uState || !Array.isArray(uState.milestones) || uState.milestones.length === 0) return null;
+  const m = UtpalaaData.computeUtpalaaMetrics(uState);
+  const sync = UtpalaaData.buildPortfolioSyncPayload(uState, m);
+  return { state: uState, metrics: m, sync };
+}
+
+function _renderUtpalaaSyncStrip(current) {
+  const el = document.getElementById('utpalaa-sync-strip');
+  if (!el) return;
+  const info = _getUtpalaaTrackerMetrics();
+  if (!info) {
+    el.innerHTML = `<div class="utpalaa-sync-meta"><span>🏡 <strong>Property Payment &amp; Document Tracker</strong> (milestones, receipts, TDS &amp; cash flow)</span></div><div class="utpalaa-sync-actions"><a class="utpalaa-sync-btn" href="utpalaa.html">Open Full Tracker →</a></div>`;
+    return;
+  }
+  const { state: uState, metrics: m, sync } = info;
+  const flatLabel = (uState.property && uState.property.flatName) ? uState.property.flatName : 'Property';
+  const extBtn = document.querySelector('.utpalaa-ext-btn');
+  if (extBtn && flatLabel) {
+    extBtn.textContent = `🏡 ${flatLabel} Tracker ↗`;
+  }
+  const nextMs = m.projectedItems && m.projectedItems[0];
+  const nextTxt = nextMs
+    ? `Next: M${nextMs.id} (${UtpalaaData.formatMonthLabel(nextMs.month)})`
+    : 'All milestones settled';
+
+  const propDiffRupees = Math.round((sync.summaryLakhs.grossPropertyAsset - (current?.propVal || 0)) * 100000);
+  const bankDiffRupees = Math.round((sync.summaryLakhs.disbursedBank - (current?.disbursedBank || 0)) * 100000);
+  const needsSync = Math.abs(propDiffRupees) >= 1000 || Math.abs(bankDiffRupees) >= 1000;
+
+  const statusHtml = needsSync
+    ? `<button type="button" class="utpalaa-sync-btn" onclick="syncUtpalaaToManage()" title="Prefill Manage Portfolio with the unposted property delta (${propDiffRupees >= 0 ? '+' : ''}₹${(propDiffRupees / 100000).toFixed(2)} L)">⟳ Sync Δ (${propDiffRupees >= 0 ? '+' : ''}₹${(propDiffRupees / 100000).toFixed(2)} L)</button>`
+    : `<span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.3);">✓ In Sync</span>`;
+
+  el.innerHTML = `
+    <div class="utpalaa-sync-meta">
+      <span>🏡 <strong style="color:#f3f4f6;">${escapeHtml(flatLabel)}</strong> · ${m.progressPct.toFixed(1)}% Paid (${UtpalaaData.formatCompactINR(m.totalOutflow)} / ${UtpalaaData.formatCompactINR(m.allTotals.gross)})</span>
+      <span>• ${escapeHtml(nextTxt)}</span>
+    </div>
+    <div class="utpalaa-sync-actions">
+      ${statusHtml}
+      <a class="utpalaa-sync-btn" href="utpalaa.html">Open Full Tracker →</a>
+    </div>
+  `;
+}
+
+function syncUtpalaaToManage() {
+  const info = _getUtpalaaTrackerMetrics();
+  if (!info) return;
+  const flatLabel = (info.state.property && info.state.property.flatName) ? info.state.property.flatName : 'Property';
+  const schedule = _getDynamicHomeLoanSchedule();
+  const current = schedule[schedule.length - 1] || { propVal: 0, disbursedBank: 0 };
+  const propDiff = Math.round((info.sync.summaryLakhs.grossPropertyAsset - current.propVal) * 100000);
+  const bankDiff = Math.max(0, Math.round((info.sync.summaryLakhs.disbursedBank - current.disbursedBank) * 100000));
+  const selfDiff = Math.max(0, propDiff - bankDiff);
+
+  switchTab('manage');
+  const compEl = document.getElementById('bal-component');
+  if (compEl) {
+    compEl.value = 'RE-PROP';
+    if (typeof onBalCompChange === 'function') onBalCompChange();
+  }
+  const bankEl = document.getElementById('bal-prop-bank');
+  const selfEl = document.getElementById('bal-prop-self');
+  const noteEl = document.getElementById('bal-note');
+  if (bankEl) bankEl.value = typeof formatIndianNumber === 'function' ? formatIndianNumber(bankDiff) : String(bankDiff);
+  if (selfEl) selfEl.value = typeof formatIndianNumber === 'function' ? formatIndianNumber(selfDiff) : String(selfDiff);
+  if (noteEl) noteEl.value = `Synced from ${flatLabel} tracker (Builder ₹${info.sync.summaryLakhs.grossPropertyAsset.toFixed(2)} L)`;
+  if (typeof updateBalComputedValue === 'function') updateBalComputedValue();
+  const form = document.getElementById('bal-form');
+  if (form && form.scrollIntoView) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 function renderHomeLoanTimelineChart(schedule) {
@@ -9178,18 +9353,59 @@ function removeTxn(id) {
   refreshAfterLedgerChange();
 }
 
-// Most recent known value for a component strictly before `beforeDate` — the
-// last manually entered balance if one exists, else the last closed Breakup
-// column (lakhs → rupees). Excludes `excludeId` so editing an entry doesn't
-// use itself as its own "previous" value.
+// Most recent known value for a component before the target entry — the last
+// manually entered balance if one exists, else the matching Breakup column
+// (lakhs → rupees). When adding a new entry, earlier same-day entries count as
+// prior so multiple updates on the same date chain correctly. When editing,
+// entries strictly before the date (or same-day entries earlier in ledger order)
+// count as prior, never the entry itself or later entries.
 function priorBalanceValue(component, beforeDate, excludeId) {
   const meta = (typeof COMPONENT_BREAKUP !== 'undefined') ? COMPONENT_BREAKUP[component] : null;
-  const prior = (balances || [])
-    .filter(b => b.component === component && b.id !== excludeId && (!beforeDate || b.date < beforeDate))
-    .sort((a, b) => a.date.localeCompare(b.date));
-  if (prior.length) return prior[prior.length - 1].value;
-  const v = meta && breakupSummary?.net_worth?.[meta.key]?.values;
-  return (v && v.length) ? v[v.length - 1] * 1e5 : 0;
+  const all = balances || [];
+  let selfIdx = -1;
+  let selfDate = null;
+  if (excludeId) {
+    selfIdx = all.findIndex(b => b.id === excludeId);
+    if (selfIdx >= 0) selfDate = all[selfIdx].date;
+  }
+  const prior = all
+    .map((b, idx) => ({ b, idx }))
+    .filter(({ b, idx }) => {
+      if (b.component !== component || b.id === excludeId) return false;
+      if (!beforeDate) return true;
+      if (b.date < beforeDate) return true;
+      if (b.date === beforeDate) {
+        if (!excludeId) return true;
+        return selfIdx >= 0 && selfDate === beforeDate && idx < selfIdx;
+      }
+      return false;
+    })
+    .sort((a, b) => a.b.date.localeCompare(b.b.date) || a.idx - b.idx);
+  if (prior.length) return prior[prior.length - 1].b.value;
+  const series = meta && breakupSummary?.net_worth?.[meta.key]?.values;
+  const dates = breakupSummary?.dates || [];
+  if (series && series.length) {
+    let colSnaps = {};
+    try {
+      const pfx = (typeof _ledgerPrefix === 'function') ? _ledgerPrefix() : ((typeof LS_PREFIX !== 'undefined') ? LS_PREFIX : 'ag_portfolio_');
+      colSnaps = JSON.parse(localStorage.getItem(pfx + 'ledger_col_snapshots') || '{}');
+    } catch (_) { colSnaps = {}; }
+    const valAtCol = (i) => {
+      const snapVal = colSnaps?.[dates[i]]?.[meta.key];
+      // When rebuildBreakupFromLedger() overwrites a column with balance entries,
+      // the untouched pre-override opening value lives in ledger_col_snapshots.
+      const hasColEntries = all.some(b => b.component === component && dates[i] && b.date.slice(0, 7) === dates[i].slice(0, 7));
+      if (hasColEntries && snapVal !== undefined) return snapVal * 1e5;
+      return series[i] * 1e5;
+    };
+    if (beforeDate && dates.length === series.length) {
+      for (let i = dates.length - 1; i >= 0; i--) {
+        if (dates[i] <= beforeDate) return valAtCol(i);
+      }
+    }
+    return valAtCol(series.length - 1);
+  }
+  return 0;
 }
 
 // --- Indian Numbering & Currency Formatting Helpers for Balance Forms ---
@@ -9242,10 +9458,124 @@ function _updateInputHint(hintElId, val, allowZero = false) {
   }
 }
 
-// NPS components ask for Current value directly (from your statement) + Contribution —
+function setBalFormError(msg, focusEl) {
+  const errEl = document.getElementById('bal-form-error');
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.style.display = msg ? 'block' : 'none';
+  }
+  if (focusEl && typeof focusEl.focus === 'function') focusEl.focus();
+}
+
+function clearBalFormError() {
+  const errEl = document.getElementById('bal-form-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.style.display = 'none';
+  }
+}
+
+// NPS components ask for Current value directly (from your statement) + Contribution/Withdrawal —
 // no "interest" concept (NPS is market-linked, not a declared interest rate) and no
 // auto-calc, since the statement already tells you the current value.
 const NPS_BAL_COMPONENTS = new Set(['NPS-E', 'NPS-C', 'NPS-G']);
+const STD_BAL_ACTIONS = new Set(['add', 'withdraw']);
+const LOAN_BAL_ACTIONS = new Set(['emi', 'prepay', 'disbursement', 'balance']);
+let _currentBalAction = 'add';
+
+function _getBalActionForComponent(comp) {
+  if (comp === 'LOAN-HOME') return LOAN_BAL_ACTIONS.has(_currentBalAction) ? _currentBalAction : 'emi';
+  if (comp === 'RE-PROP') return 'add';
+  return STD_BAL_ACTIONS.has(_currentBalAction) ? _currentBalAction : 'add';
+}
+
+function _syncBalActionButtons(comp, action) {
+  const stdToggle = document.getElementById('bal-std-action-toggle');
+  const loanToggle = document.getElementById('bal-loan-action-toggle');
+  const isLoan = comp === 'LOAN-HOME';
+  const isProp = comp === 'RE-PROP';
+  if (stdToggle) stdToggle.style.display = (isLoan || isProp) ? 'none' : '';
+  if (loanToggle) loanToggle.style.display = isLoan ? '' : 'none';
+
+  const hidden = document.getElementById('bal-action');
+  if (hidden) hidden.value = action;
+
+  const setBtn = (id, active, extraClass) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('active', active && !extraClass);
+    el.classList.toggle('withdraw-active', active && extraClass === 'withdraw-active');
+    el.classList.toggle('prepay-active', active && extraClass === 'prepay-active');
+    if (typeof el.setAttribute === 'function') el.setAttribute('aria-checked', active ? 'true' : 'false');
+  };
+  setBtn('bal-action-add', action === 'add');
+  setBtn('bal-action-withdraw', action === 'withdraw', 'withdraw-active');
+  setBtn('bal-action-emi', action === 'emi');
+  setBtn('bal-action-prepay', action === 'prepay', 'prepay-active');
+  setBtn('bal-action-disbursement', action === 'disbursement');
+  setBtn('bal-action-balance', action === 'balance');
+}
+
+function setBalAction(action, opts = {}) {
+  const comp = document.getElementById('bal-component')?.value || 'NPS-E';
+  if (comp === 'LOAN-HOME') {
+    _currentBalAction = LOAN_BAL_ACTIONS.has(action) ? action : 'emi';
+  } else if (comp === 'RE-PROP') {
+    _currentBalAction = 'add';
+  } else {
+    _currentBalAction = STD_BAL_ACTIONS.has(action) ? action : 'add';
+  }
+  const valInput = document.getElementById('bal-value-input');
+  const exitCb = document.getElementById('bal-exit-all');
+  const disbRow = document.getElementById('bal-loan-disb-row');
+  if (disbRow && !opts.keepCombined) disbRow.dataset.showCombined = '';
+
+  if (comp === 'LOAN-HOME' && valInput) {
+    if (_currentBalAction === 'balance') {
+      valInput.dataset.manual = '1';
+    } else {
+      valInput.dataset.manual = '';
+    }
+  }
+  if (!opts.keepExitAll && exitCb && _currentBalAction !== 'withdraw') {
+    exitCb.checked = false;
+  }
+  // When switching away from withdraw after checking exit-all, clear the auto-filled full balance.
+  if (!opts.silent) {
+    const contribEl = document.getElementById('bal-contribution');
+    if (contribEl && contribEl.dataset.exitAutofill === '1' && !exitCb?.checked) {
+      contribEl.value = '0';
+      contribEl.dataset.exitAutofill = '';
+    }
+    clearBalFormError();
+    updateBalComputedValue();
+  } else {
+    _syncBalActionButtons(comp, _currentBalAction);
+  }
+}
+
+function onBalComponentChange() {
+  const comp = document.getElementById('bal-component')?.value || 'NPS-E';
+  const valInput = document.getElementById('bal-value-input');
+  if (valInput) {
+    valInput.dataset.manual = '';
+    if (comp === 'LOAN-HOME' || !NPS_BAL_COMPONENTS.has(comp)) valInput.value = '';
+  }
+  const form = document.getElementById('bal-form');
+  if (form) form.dataset.legacyReVal = '';
+  const disbRow = document.getElementById('bal-loan-disb-row');
+  if (disbRow) disbRow.dataset.showCombined = '';
+  const exitCb = document.getElementById('bal-exit-all');
+  if (exitCb) exitCb.checked = false;
+  const contribEl = document.getElementById('bal-contribution');
+  if (contribEl && contribEl.dataset.exitAutofill === '1') {
+    contribEl.value = '0';
+    contribEl.dataset.exitAutofill = '';
+  }
+  _currentBalAction = comp === 'LOAN-HOME' ? 'emi' : 'add';
+  clearBalFormError();
+  updateBalComputedValue();
+}
 
 // Toggle the form between NPS, Real Estate, Home Loan, and standard modes.
 function updateBalFormMode() {
@@ -9253,6 +9583,9 @@ function updateBalFormMode() {
   const isNps = NPS_BAL_COMPONENTS.has(comp);
   const isLoan = comp === 'LOAN-HOME';
   const isProp = comp === 'RE-PROP';
+  const action = _getBalActionForComponent(comp);
+  _currentBalAction = action;
+  _syncBalActionButtons(comp, action);
 
   const exitWrap = document.getElementById('bal-exit-all-wrap');
   if (exitWrap) exitWrap.style.display = (isLoan || isProp) ? 'none' : '';
@@ -9261,12 +9594,17 @@ function updateBalFormMode() {
   const loanDisbRow = document.getElementById('bal-loan-disb-row');
   const standardRow = document.getElementById('bal-standard-row');
   const propDemandRow = document.getElementById('bal-prop-demand-row');
+  const showCombinedDisb = isLoan && loanDisbRow?.dataset?.showCombined === '1';
 
   if (propPaymentsRow) propPaymentsRow.style.display = isProp ? '' : 'none';
   if (propDemandRow) propDemandRow.style.display = isProp ? '' : 'none';
-  if (loanDisbRow) loanDisbRow.style.display = isLoan ? '' : 'none';
-  if (standardRow) standardRow.style.display = isProp ? 'none' : '';
+  if (loanDisbRow) loanDisbRow.style.display = (isLoan && (action === 'disbursement' || showCombinedDisb)) ? '' : 'none';
+  if (standardRow) {
+    const showStandard = !isProp && (!isLoan || action === 'emi' || action === 'prepay');
+    standardRow.style.display = showStandard ? '' : 'none';
+  }
 
+  const contribWrap = document.getElementById('bal-contrib-wrap');
   const contribLabel = document.getElementById('bal-contrib-label');
   const interestWrap = document.getElementById('bal-interest-wrap');
   const interestLabel = document.getElementById('bal-interest-label');
@@ -9275,6 +9613,7 @@ function updateBalFormMode() {
   const valComputedWrap = document.getElementById('bal-value-computed-wrap');
   const valComputedLabel = document.getElementById('bal-value-computed-label');
   const prevWrap = document.getElementById('bal-prev-wrap');
+  const sumBox = document.getElementById('bal-re-loan-summary');
 
   if (isProp) {
     if (prevWrap) prevWrap.style.display = '';
@@ -9282,63 +9621,83 @@ function updateBalFormMode() {
     if (valComputedLabel) valComputedLabel.textContent = 'Gross Property Asset Value (₹) ';
     if (valInputWrap) valInputWrap.style.display = 'none';
   } else if (isLoan) {
-    if (contribLabel) contribLabel.textContent = 'Principal repaid from EMI (₹) ';
-    if (interestWrap) interestWrap.style.display = '';
+    if (contribWrap) contribWrap.style.display = (action === 'emi' || action === 'prepay') ? '' : 'none';
+    if (contribLabel) {
+      contribLabel.textContent = action === 'prepay'
+        ? 'Prepayment amount — principal only (₹) '
+        : 'Principal repaid from EMI (₹) ';
+    }
+    if (interestWrap) interestWrap.style.display = action === 'emi' ? '' : 'none';
     if (interestLabel) interestLabel.textContent = 'Interest paid from EMI (₹) ';
-    if (valInputWrap) valInputWrap.style.display = '';
+    const showDirectValInput = action === 'balance';
+    if (valInputWrap) valInputWrap.style.display = showDirectValInput ? '' : 'none';
     if (valInputLabel) valInputLabel.textContent = 'Outstanding Loan Principal (₹) ';
-    if (valComputedWrap) valComputedWrap.style.display = 'none';
+    if (valComputedWrap) valComputedWrap.style.display = showDirectValInput ? 'none' : '';
+    if (valComputedLabel) valComputedLabel.textContent = 'New Outstanding Loan Principal (₹) ';
     if (prevWrap) prevWrap.style.display = '';
   } else if (isNps) {
-    if (contribLabel) contribLabel.textContent = 'Contributed this period (₹) ';
+    if (contribWrap) contribWrap.style.display = '';
+    if (contribLabel) {
+      contribLabel.textContent = action === 'withdraw'
+        ? 'Withdrawn / redeemed amount (₹) '
+        : 'Contributed this period (₹) ';
+    }
     if (interestWrap) interestWrap.style.display = 'none';
     if (valInputWrap) valInputWrap.style.display = '';
     if (valInputLabel) valInputLabel.textContent = 'Current value (₹) ';
     if (valComputedWrap) valComputedWrap.style.display = 'none';
-    if (prevWrap) prevWrap.style.display = 'none';
-    const sumBox = document.getElementById('bal-re-loan-summary');
-    if (sumBox) sumBox.style.display = 'none';
+    if (prevWrap) prevWrap.style.display = '';
+    if (sumBox) { sumBox.style.display = 'none'; sumBox.classList.remove('warn'); }
   } else {
-    if (contribLabel) contribLabel.textContent = 'Contributed this period (₹) ';
+    if (contribWrap) contribWrap.style.display = '';
+    if (contribLabel) {
+      contribLabel.textContent = action === 'withdraw'
+        ? 'Withdrawn / redeemed amount (₹) '
+        : 'Contributed this period (₹) ';
+    }
     if (interestWrap) interestWrap.style.display = '';
     if (interestLabel) interestLabel.textContent = 'Interest earned this period (₹) ';
     if (valInputWrap) valInputWrap.style.display = 'none';
     if (valComputedWrap) valComputedWrap.style.display = '';
     if (valComputedLabel) valComputedLabel.textContent = 'Current value (₹) ';
     if (prevWrap) prevWrap.style.display = '';
-    const sumBox = document.getElementById('bal-re-loan-summary');
-    if (sumBox) sumBox.style.display = 'none';
+    if (sumBox) { sumBox.style.display = 'none'; sumBox.classList.remove('warn'); }
   }
 
-  return { isNps, isLoan, isProp };
+  return { isNps, isLoan, isProp, action, showCombinedDisb };
+}
+
+function onBalContributionInput() {
+  const comp = document.getElementById('bal-component').value;
+  if (comp === 'LOAN-HOME') {
+    const valInput = document.getElementById('bal-value-input');
+    if (valInput) valInput.dataset.manual = '';
+  }
+  clearBalFormError();
+  updateBalComputedValue();
 }
 
 function onBalDisbursementInput() {
   const component = document.getElementById('bal-component').value;
   if (component !== 'LOAN-HOME') return;
-  const date = document.getElementById('bal-date').value;
-  const editId = document.getElementById('bal-edit-id').value;
-  const prevValue = priorBalanceValue(component, date, editId || null);
-  const disb = parseIndianNumber(document.getElementById('bal-disbursement')?.value);
-  const repaid = parseIndianNumber(document.getElementById('bal-contribution')?.value);
-  const newLoan = Math.abs(prevValue) + disb - repaid;
   const valInput = document.getElementById('bal-value-input');
-  if (valInput) valInput.value = formatIndianNumber(Math.round(newLoan));
-  document.getElementById('bal-value').value = (-newLoan).toFixed(2);
-  _updateInputHint('bal-disbursement-hint', disb);
-  _updateInputHint('bal-value-input-hint', -newLoan);
-  _updateBalReLoanSummary('LOAN-HOME', newLoan, disb, repaid, prevValue);
+  if (valInput) valInput.dataset.manual = '';
+  clearBalFormError();
+  updateBalComputedValue();
 }
 
 function onBalMilestoneInput() {
+  clearBalFormError();
   updateBalComputedValue();
 }
 
 function onBalPropBankInput() {
+  clearBalFormError();
   updateBalComputedValue();
 }
 
 function onBalPropSelfInput() {
+  clearBalFormError();
   updateBalComputedValue();
 }
 
@@ -9347,40 +9706,57 @@ function onBalValueDirectInput() {
   const date = document.getElementById('bal-date').value;
   const editId = document.getElementById('bal-edit-id').value;
   const valInput = document.getElementById('bal-value-input');
+  clearBalFormError();
   if (mode.isNps) {
-    const entered = parseIndianNumber(valInput.value);
+    const raw = (valInput?.value || '').trim();
+    const entered = raw === '' ? NaN : parseIndianNumber(raw);
     document.getElementById('bal-value').value = Number.isFinite(entered) ? entered : '';
-    _updateInputHint('bal-value-input-hint', entered);
+    _updateInputHint('bal-value-input-hint', Number.isFinite(entered) ? entered : 0, raw !== '' && entered === 0);
   } else if (mode.isLoan) {
+    if (valInput) valInput.dataset.manual = '1';
     const prevValue = priorBalanceValue('LOAN-HOME', date, editId || null);
-    const entered = Math.abs(parseIndianNumber(valInput.value));
+    const prevAbs = Math.abs(prevValue);
+    const raw = (valInput?.value || '').trim();
+    const entered = raw === '' ? 0 : Math.abs(parseIndianNumber(raw));
     document.getElementById('bal-value').value = (-entered).toFixed(2);
-    _updateInputHint('bal-value-input-hint', -entered);
-    const delta = entered - Math.abs(prevValue);
-    const repaid = parseIndianNumber(document.getElementById('bal-contribution')?.value);
-    const disbEl = document.getElementById('bal-disbursement');
-    if (delta > 0 && disbEl) {
-      disbEl.value = formatIndianNumber(Math.round(delta + repaid));
-      _updateInputHint('bal-disbursement-hint', delta + repaid);
-    }
-    _updateBalReLoanSummary('LOAN-HOME', entered, delta > 0 ? (delta + repaid) : 0, repaid, prevValue);
+    _updateInputHint('bal-value-input-hint', -entered, raw !== '' && entered === 0);
+    _updateBalReLoanSummary('LOAN-HOME', entered, 0, 0, prevValue, { action: 'balance', prevAbs, rawEmpty: raw === '' });
   } else if (mode.isProp) {
     updateBalComputedValue();
   }
 }
 
-function _updateBalReLoanSummary(comp, curVal, demandOrDisb, selfOrRepaid, bankOrPrev) {
+function _updateBalReLoanSummary(comp, curVal, demandOrDisb, selfOrRepaid, bankOrPrev, opts = {}) {
   const box = document.getElementById('bal-re-loan-summary');
   if (!box) return;
+  box.classList.toggle('warn', Boolean(opts.warn));
   if (comp === 'LOAN-HOME') {
     box.style.display = '';
+    const prevAbs = opts.prevAbs != null ? opts.prevAbs : Math.abs(bankOrPrev || 0);
+    const prevL = (prevAbs / 1e5).toFixed(2);
     const curL = (curVal / 1e5).toFixed(2);
     const disbL = (demandOrDisb / 1e5).toFixed(2);
     const repL = (selfOrRepaid / 1e5).toFixed(2);
-    box.innerHTML = `🏦 <strong>Loan Liability:</strong> -₹${curL} L (-₹${formatIndianNumber(curVal)})` +
-      (demandOrDisb > 0 ? ` · <strong>Bank Disbursed:</strong> ₹${disbL} L (₹${formatIndianNumber(demandOrDisb)})` : '') +
-      (selfOrRepaid > 0 ? ` · <strong>Principal Repaid:</strong> ₹${repL} L (₹${formatIndianNumber(selfOrRepaid)})` : '') +
-      `<br><span style="font-size:0.75rem;opacity:0.9;">Total Disbursed Bank will update to reflect cumulative loan disbursements.</span>`;
+    const parts = [`Previous: ₹${prevL} L`];
+    if (demandOrDisb > 0) parts.push(`+ Disbursed: ₹${disbL} L`);
+    if (selfOrRepaid > 0) parts.push(`− ${opts.action === 'prepay' ? 'Prepaid' : 'Principal Repaid'}: ₹${repL} L`);
+    if (opts.action === 'balance') {
+      const diff = curVal - prevAbs;
+      if (Math.abs(diff) > 0.01) {
+        parts.push(`Δ ${diff > 0 ? '+' : '−'}₹${(Math.abs(diff) / 1e5).toFixed(2)} L`);
+      }
+    }
+    let noteLine = opts.action === 'prepay'
+      ? 'Prepayment counts as principal repaid (New Investment) and reduces your loan liability immediately with ₹0 interest.'
+      : opts.action === 'balance'
+        ? 'Direct statement update — records the exact outstanding loan principal without altering principal repaid or interest.'
+        : 'Principal repaid counts toward New Investment; interest is tracked separately and excluded from New Investment.';
+    if (opts.warnMsg) {
+      noteLine = `⚠️ ${opts.warnMsg}`;
+    }
+    box.innerHTML = `🏦 <strong>Outstanding Loan:</strong> ${curVal > 0 ? '-' : ''}₹${curL} L (${curVal > 0 ? '-' : ''}₹${formatIndianNumber(curVal)})<br>` +
+      `<span style="font-size:0.77rem;">${parts.join(' ')} → <strong>${curVal > 0 ? '-' : ''}₹${curL} L</strong></span>` +
+      `<br><span style="font-size:0.75rem;opacity:0.92;">${noteLine}</span>`;
   } else if (comp === 'RE-PROP') {
     box.style.display = '';
     const propL = (curVal / 1e5).toFixed(2);
@@ -9403,18 +9779,33 @@ function _applyBalExitLock(isNps, exitAll) {
   const valInputEl = document.getElementById('bal-value-input');
   const lockContrib = exitAll && !isNps;
   const lockValue = exitAll && isNps;
-  contribEl.readOnly = lockContrib;
-  contribEl.classList.toggle('manage-computed-input', lockContrib);
-  valInputEl.readOnly = lockValue;
-  valInputEl.classList.toggle('manage-computed-input', lockValue);
+  if (contribEl) {
+    contribEl.readOnly = lockContrib;
+    contribEl.classList.toggle('manage-computed-input', lockContrib);
+  }
+  if (valInputEl) {
+    valInputEl.readOnly = lockValue;
+    valInputEl.classList.toggle('manage-computed-input', lockValue);
+  }
 }
 
 function onBalExitAllChange() {
+  const exitAll = !!document.getElementById('bal-exit-all')?.checked;
+  const comp = document.getElementById('bal-component')?.value || '';
+  if (exitAll && comp !== 'LOAN-HOME' && comp !== 'RE-PROP') {
+    _currentBalAction = 'withdraw';
+  }
+  const contribEl = document.getElementById('bal-contribution');
+  if (!exitAll && contribEl && contribEl.dataset.exitAutofill === '1') {
+    contribEl.value = '0';
+    contribEl.dataset.exitAutofill = '';
+  }
+  clearBalFormError();
   updateBalComputedValue();
 }
 
-// Recompute the "Current value" field: auto-calculated for standard components and Real Estate,
-// or read directly from the editable input for NPS / Loan.
+// Recompute the "Current value" field: auto-calculated for standard components,
+// Real Estate, and Home Loan EMI/Prepay/Disbursement; read directly from input for NPS & Loan Balance Update.
 function updateBalComputedValue() {
   const mode = updateBalFormMode();
   const exitAll = !!document.getElementById('bal-exit-all')?.checked;
@@ -9423,49 +9814,90 @@ function updateBalComputedValue() {
   const date = document.getElementById('bal-date').value;
   const editId = document.getElementById('bal-edit-id').value;
   const prevValue = priorBalanceValue(component, date, editId || null);
+  const prevEl = document.getElementById('bal-prev-value');
+  const valDispEl = document.getElementById('bal-value-display');
+  const valHiddenEl = document.getElementById('bal-value');
 
   if (mode.isNps) {
+    if (prevEl) prevEl.textContent = formatIndianCurrency(prevValue);
     if (exitAll) {
       document.getElementById('bal-value-input').value = '0';
-      document.getElementById('bal-value').value = '0';
-      _updateInputHint('bal-value-input-hint', 0);
+      valHiddenEl.value = '0';
+      _updateInputHint('bal-value-input-hint', 0, true);
+      const sumBox = document.getElementById('bal-re-loan-summary');
+      if (sumBox) {
+        sumBox.classList.remove('warn');
+        sumBox.style.display = '';
+        sumBox.innerHTML = `ℹ️ <strong>Full exit:</strong> Current value set to ₹0. Enter your redemption proceeds in the withdrawal field above (previous balance: ${formatIndianCurrency(prevValue)}) so returns stay accurate.`;
+      }
       return;
     }
     const valInput = document.getElementById('bal-value-input');
-    const entered = parseIndianNumber(valInput?.value);
-    document.getElementById('bal-value').value = Number.isFinite(entered) ? entered : '';
-    _updateInputHint('bal-value-input-hint', entered);
-    _updateInputHint('bal-contrib-hint', parseIndianNumber(document.getElementById('bal-contribution')?.value));
+    const rawVal = (valInput?.value || '').trim();
+    const entered = rawVal === '' ? NaN : parseIndianNumber(rawVal);
+    valHiddenEl.value = Number.isFinite(entered) ? entered : '';
+    _updateInputHint('bal-value-input-hint', Number.isFinite(entered) ? entered : 0, rawVal !== '' && entered === 0);
+    const rawContrib = parseIndianNumber(document.getElementById('bal-contribution')?.value);
+    const signedContrib = mode.action === 'withdraw' ? -Math.abs(rawContrib) : rawContrib;
+    _updateInputHint('bal-contrib-hint', signedContrib);
     return;
   }
 
   if (mode.isLoan) {
-    document.getElementById('bal-prev-value').textContent = formatIndianCurrency(prevValue);
-    const disb = parseIndianNumber(document.getElementById('bal-disbursement')?.value);
-    const repaid = parseIndianNumber(document.getElementById('bal-contribution')?.value);
-    const interest = parseIndianNumber(document.getElementById('bal-interest')?.value);
+    if (prevEl) prevEl.textContent = formatIndianCurrency(prevValue);
+    const prevAbs = Math.abs(prevValue);
+    const rawDisb = Math.max(0, parseIndianNumber(document.getElementById('bal-disbursement')?.value));
+    const rawRepaid = Math.max(0, parseIndianNumber(document.getElementById('bal-contribution')?.value));
+    const rawInt = Math.max(0, parseIndianNumber(document.getElementById('bal-interest')?.value));
+
+    const disb = (mode.action === 'disbursement' || mode.showCombinedDisb) ? rawDisb : 0;
+    const repaid = (mode.action === 'emi' || mode.action === 'prepay') ? rawRepaid : 0;
+    const interest = mode.action === 'emi' ? rawInt : 0;
+
     _updateInputHint('bal-disbursement-hint', disb);
     _updateInputHint('bal-contrib-hint', repaid);
     _updateInputHint('bal-interest-hint', interest);
 
     const valInput = document.getElementById('bal-value-input');
-    let loanAbs = parseIndianNumber(valInput?.value);
-    if (!Number.isFinite(loanAbs) || loanAbs === 0) {
-      loanAbs = Math.abs(prevValue) + disb - repaid;
-      if (valInput) valInput.value = formatIndianNumber(Math.round(loanAbs));
+    let loanAbs;
+    let warn = false;
+    let warnMsg = '';
+
+    if (mode.action === 'balance') {
+      const raw = (valInput?.value || '').trim();
+      loanAbs = raw === '' ? prevAbs : Math.abs(parseIndianNumber(raw));
+      _updateInputHint('bal-value-input-hint', -loanAbs, raw !== '' && loanAbs === 0);
     } else {
-      loanAbs = Math.abs(loanAbs);
+      const gross = prevAbs + disb;
+      if (repaid > gross + 0.01) {
+        warn = true;
+        warnMsg = `Repayment (${formatIndianCurrency(repaid)}) exceeds loan balance (${formatIndianCurrency(gross)}). Outstanding loan will be clamped to ₹0.`;
+      }
+      loanAbs = Math.max(0, gross - repaid);
+      if (valInput) valInput.value = formatIndianNumber(Math.round(loanAbs));
+      if (valDispEl) valDispEl.textContent = formatIndianCurrency(-loanAbs);
+      _updateInputHint('bal-value-input-hint', -loanAbs, loanAbs === 0);
     }
-    _updateInputHint('bal-value-input-hint', -loanAbs);
-    document.getElementById('bal-value').value = (-loanAbs).toFixed(2);
-    _updateBalReLoanSummary('LOAN-HOME', loanAbs, disb, repaid, prevValue);
+
+    const storedForm = document.getElementById('bal-form');
+    if (editId && storedForm?.dataset?.loanSavedValue && mode.action !== 'balance') {
+      const savedVal = parseFloat(storedForm.dataset.loanSavedValue);
+      if (Number.isFinite(savedVal) && Math.abs(Math.abs(savedVal) - loanAbs) > 1) {
+        warn = true;
+        warnMsg = (warnMsg ? warnMsg + ' ' : '') +
+          `Saved balance (${formatIndianCurrency(savedVal)}) didn't match expected (${formatIndianCurrency(-loanAbs)}). Updating will fix it.`;
+      }
+    }
+
+    valHiddenEl.value = (-loanAbs).toFixed(2);
+    _updateBalReLoanSummary('LOAN-HOME', loanAbs, disb, repaid, prevValue, { action: mode.action, prevAbs, warn, warnMsg });
     return;
   }
 
   if (mode.isProp) {
-    document.getElementById('bal-prev-value').textContent = formatIndianCurrency(prevValue);
-    const bank = parseIndianNumber(document.getElementById('bal-prop-bank')?.value);
-    const self = parseIndianNumber(document.getElementById('bal-prop-self')?.value);
+    if (prevEl) prevEl.textContent = formatIndianCurrency(prevValue);
+    const bank = Math.max(0, parseIndianNumber(document.getElementById('bal-prop-bank')?.value));
+    const self = Math.max(0, parseIndianNumber(document.getElementById('bal-prop-self')?.value));
     _updateInputHint('bal-prop-bank-hint', bank);
     _updateInputHint('bal-prop-self-hint', self);
 
@@ -9475,12 +9907,12 @@ function updateBalComputedValue() {
     const mileInput = document.getElementById('bal-milestone');
     if (mileInput) mileInput.value = milestone;
 
-    const newProp = prevValue + milestone;
-    const valDisplay = document.getElementById('bal-value-display');
-    if (valDisplay) valDisplay.textContent = formatIndianCurrency(newProp);
-    document.getElementById('bal-value').value = newProp.toFixed(2);
+    const form = document.getElementById('bal-form');
+    const legacyReVal = (editId && milestone === 0 && form?.dataset?.legacyReVal) ? parseFloat(form.dataset.legacyReVal) : NaN;
+    const newProp = Number.isFinite(legacyReVal) ? legacyReVal : (prevValue + milestone);
+    if (valDispEl) valDispEl.textContent = formatIndianCurrency(newProp);
+    valHiddenEl.value = newProp.toFixed(2);
 
-    // Keep hidden/sync contribution field updated to the self amount
     const contribEl = document.getElementById('bal-contribution');
     if (contribEl) contribEl.value = self;
 
@@ -9493,79 +9925,202 @@ function updateBalComputedValue() {
   const contribEl = document.getElementById('bal-contribution');
   let contribution;
   if (exitAll) {
+    const fullWithdrawal = Math.max(0, prevValue + interest);
     contribution = -(prevValue + interest);
-    contribEl.value = formatIndianNumber(contribution);
+    if (contribEl) {
+      contribEl.value = formatIndianNumber(fullWithdrawal);
+      contribEl.dataset.exitAutofill = '1';
+    }
   } else {
-    contribution = parseIndianNumber(contribEl?.value);
+    if (contribEl) contribEl.dataset.exitAutofill = '';
+    const entered = parseIndianNumber(contribEl?.value);
+    contribution = mode.action === 'withdraw' ? -Math.abs(entered) : entered;
   }
   const currentValue = prevValue + contribution + interest;
-  document.getElementById('bal-prev-value').textContent = formatIndianCurrency(prevValue);
-  document.getElementById('bal-value-display').textContent = formatIndianCurrency(currentValue);
-  document.getElementById('bal-value').value = currentValue.toFixed(2);
+  if (prevEl) prevEl.textContent = formatIndianCurrency(prevValue);
+  if (valDispEl) valDispEl.textContent = formatIndianCurrency(currentValue);
+  valHiddenEl.value = currentValue.toFixed(2);
   _updateInputHint('bal-contrib-hint', contribution);
   _updateInputHint('bal-interest-hint', interest);
+
+  const sumBox = document.getElementById('bal-re-loan-summary');
+  if (sumBox) {
+    if (currentValue < -0.01) {
+      sumBox.classList.add('warn');
+      sumBox.style.display = '';
+      sumBox.innerHTML = `⚠️ <strong>Over-withdrawal:</strong> Withdrawing ${formatIndianCurrency(Math.abs(contribution))} leaves a negative balance (${formatIndianCurrency(currentValue)}). Check the amount or date.`;
+    } else if (contribution < 0 && !exitAll) {
+      sumBox.classList.remove('warn');
+      sumBox.style.display = '';
+      const label = mode.action === 'add' ? 'Negative entry treated as withdrawal' : 'Withdrawal preview';
+      sumBox.innerHTML = `➖ <strong>${label}:</strong> ${formatIndianCurrency(prevValue)} − ${formatIndianCurrency(Math.abs(contribution))}` +
+        (interest ? ` ${interest >= 0 ? '+' : '−'} ${formatIndianCurrency(Math.abs(interest))} interest` : '') +
+        ` → <strong>${formatIndianCurrency(currentValue)}</strong>`;
+    } else {
+      sumBox.style.display = 'none';
+      sumBox.classList.remove('warn');
+    }
+  }
 }
 
 function handleBalSubmit(e) {
   e.preventDefault();
+  clearBalFormError();
   const editId = document.getElementById('bal-edit-id').value;
   const comp = document.getElementById('bal-component').value;
+  const dateEl = document.getElementById('bal-date');
+  const date = dateEl?.value || '';
+  if (!date) {
+    setBalFormError('Please select a date.', dateEl);
+    return false;
+  }
+
   const isNps = NPS_BAL_COMPONENTS.has(comp);
   const isLoan = comp === 'LOAN-HOME';
   const isProp = comp === 'RE-PROP';
-  updateBalComputedValue();
-  
-  const rawVal = parseIndianNumber(document.getElementById('bal-value').value);
-  if (!Number.isFinite(rawVal)) { alert('Current value is required.'); return false; }
+  const action = _getBalActionForComponent(comp);
+  const exitAll = !!document.getElementById('bal-exit-all')?.checked;
+  const valInputEl = document.getElementById('bal-value-input');
+  const contribEl = document.getElementById('bal-contribution');
+  const disbEl = document.getElementById('bal-disbursement');
+  const intEl = document.getElementById('bal-interest');
 
+  if (isNps && !exitAll && !(valInputEl?.value || '').trim()) {
+    setBalFormError('Please enter the current value from your NPS statement (or check Exit full position).', valInputEl);
+    return false;
+  }
+  if (isLoan && action === 'balance' && !(valInputEl?.value || '').trim()) {
+    setBalFormError('Please enter the outstanding loan principal from your statement.', valInputEl);
+    return false;
+  }
+
+  updateBalComputedValue();
+
+  const rawVal = parseIndianNumber(document.getElementById('bal-value').value);
+  if (!Number.isFinite(rawVal)) {
+    setBalFormError('Current value is required.');
+    return false;
+  }
+
+  const prevValue = priorBalanceValue(comp, date, editId || null);
   let val = rawVal;
-  let contrib = isProp
-    ? parseIndianNumber(document.getElementById('bal-prop-self')?.value)
-    : parseIndianNumber(document.getElementById('bal-contribution')?.value);
-  let intVal = parseIndianNumber(document.getElementById('bal-interest')?.value);
+  let contrib = 0;
+  let intVal = parseIndianNumber(intEl?.value);
+  let disb = 0;
+  let bankPart = 0;
 
   if (isLoan) {
-    val = -Math.abs(val);
-    contrib = Math.max(0, contrib);
+    const rawDisb = Math.max(0, parseIndianNumber(disbEl?.value));
+    const rawRepaid = Math.max(0, parseIndianNumber(contribEl?.value));
+    const rawInt = Math.max(0, parseIndianNumber(intEl?.value));
+    const showCombinedDisb = document.getElementById('bal-loan-disb-row')?.dataset?.showCombined === '1';
+
+    if (action === 'prepay') {
+      if (rawRepaid <= 0) { setBalFormError('Enter a prepayment amount greater than ₹0.', contribEl); return false; }
+      contrib = rawRepaid; intVal = 0; disb = 0;
+    } else if (action === 'disbursement') {
+      if (rawDisb <= 0) { setBalFormError('Enter a disbursement amount greater than ₹0.', disbEl); return false; }
+      contrib = 0; intVal = 0; disb = rawDisb;
+    } else if (action === 'balance') {
+      contrib = 0; intVal = 0; disb = 0;
+    } else { // emi (or combined legacy edit)
+      disb = showCombinedDisb ? rawDisb : 0;
+      contrib = rawRepaid;
+      intVal = rawInt;
+      if (contrib <= 0 && intVal <= 0 && disb <= 0) {
+        setBalFormError('Enter principal repaid, interest paid, or switch to Balance Update.', contribEl);
+        return false;
+      }
+    }
+
+    const gross = Math.abs(prevValue) + disb;
+    if (contrib > gross + 0.01 && typeof confirm === 'function') {
+      if (!confirm(`Principal repayment (${formatIndianCurrency(contrib)}) exceeds your loan balance (${formatIndianCurrency(gross)}). Clamp outstanding loan to ₹0 and continue?`)) {
+        return false;
+      }
+    }
+    val = action === 'balance' ? -Math.abs(val) : -Math.max(0, gross - contrib);
   } else if (isProp) {
+    bankPart = Math.max(0, parseIndianNumber(document.getElementById('bal-prop-bank')?.value));
+    contrib = Math.max(0, parseIndianNumber(document.getElementById('bal-prop-self')?.value));
     val = Math.abs(val);
-    contrib = Math.max(0, contrib);
     intVal = 0;
   } else if (isNps) {
+    const rawContrib = parseIndianNumber(contribEl?.value);
+    contrib = action === 'withdraw' ? -Math.abs(rawContrib) : rawContrib;
     intVal = 0;
+    if (action === 'withdraw' && !exitAll && Math.abs(contrib) <= 0) {
+      setBalFormError('Enter a withdrawal amount greater than ₹0 (or check Exit full position).', contribEl);
+      return false;
+    }
+    if (val < -0.01 && typeof confirm === 'function') {
+      if (!confirm(`NPS value (${formatIndianCurrency(val)}) is negative. Save anyway?`)) return false;
+    }
+  } else {
+    const rawContrib = parseIndianNumber(contribEl?.value);
+    if (exitAll) {
+      contrib = -(prevValue + intVal);
+      val = 0;
+    } else {
+      contrib = action === 'withdraw' ? -Math.abs(rawContrib) : rawContrib;
+      if (action === 'withdraw' && Math.abs(contrib) <= 0) {
+        setBalFormError('Enter a withdrawal amount greater than ₹0 (or check Exit full position).', contribEl);
+        return false;
+      }
+      val = prevValue + contrib + intVal;
+    }
+    if (val < -0.01 && typeof confirm === 'function') {
+      if (!confirm(`This withdrawal leaves ${comp} with a negative balance (${formatIndianCurrency(val)}). Save anyway?`)) {
+        return false;
+      }
+    }
+  }
+
+  if ((isProp || isLoan) && date <= '2026-07-31' && typeof confirm === 'function') {
+    if (!confirm('Dates on or before 2026-07-31 are in the hardcoded historical Real Estate/Loan period and will shift to 2026-08-01 on rebuild. Continue anyway?')) {
+      return false;
+    }
   }
 
   const payload = {
     component: comp,
-    date: document.getElementById('bal-date').value,
-    value: val,
+    date,
+    value: +Number(val).toFixed(2),
     contribution: contrib,
     interest: intVal,
     note: document.getElementById('bal-note').value.trim(),
   };
 
-  const disb = parseIndianNumber(document.getElementById('bal-disbursement')?.value);
-  if (isLoan && disb > 0) payload.disbursement = disb;
+  if (isLoan) payload.disbursement = disb > 0 ? disb : 0;
+  if (isProp) payload.bankDisbursement = bankPart > 0 ? bankPart : 0;
 
-  const bankPart = parseIndianNumber(document.getElementById('bal-prop-bank')?.value);
-  if (isProp && bankPart > 0) payload.bankDisbursement = bankPart;
-
-  if (editId) updateBalance(editId, payload);
-  else addBalance(payload);
+  let savedPropId = editId;
+  if (editId) {
+    updateBalance(editId, payload);
+  } else {
+    const created = addBalance(payload);
+    savedPropId = created?.id || '';
+  }
 
   if (isProp) {
     const loanDate = payload.date;
-    const existingLoan = (balances || []).find(b => b.component === 'LOAN-HOME' && b.date === loanDate);
+    const existingLoan = (balances || []).find(b =>
+      b.component === 'LOAN-HOME' && (
+        (savedPropId && b.linkedPropId === savedPropId) ||
+        (!b.linkedPropId && b.date === loanDate && b.disbursement > 0 && !b.contribution && !b.interest)
+      )
+    );
     if (bankPart > 0) {
       const priorLoan = Math.abs(priorBalanceValue('LOAN-HOME', loanDate, existingLoan?.id || null));
       const newLoanVal = -(priorLoan + bankPart);
       const loanPayload = {
         component: 'LOAN-HOME',
         date: loanDate,
-        value: newLoanVal,
+        value: +newLoanVal.toFixed(2),
         contribution: 0,
         interest: 0,
         disbursement: bankPart,
+        linkedPropId: savedPropId || undefined,
         note: payload.note ? `${payload.note} (Bank Disbursement)` : `Bank loan disbursement for milestone (₹${(bankPart / 1e5).toFixed(2)} L)`
       };
       if (existingLoan) updateBalance(existingLoan.id, loanPayload);
@@ -9575,24 +10130,46 @@ function handleBalSubmit(e) {
     }
   }
 
+  const laterCount = editId
+    ? (balances || []).filter(b => b.id !== editId && b.component === comp && b.date > date).length
+    : 0;
+
   resetBalForm();
   refreshAfterLedgerChange();
   showButtonSuccess('bal-submit-btn', editId ? '✓ Updated!' : '✓ Saved!');
+  if (laterCount > 0) {
+    const sumBox = document.getElementById('bal-re-loan-summary');
+    if (sumBox) {
+      sumBox.classList.add('warn');
+      sumBox.style.display = '';
+      sumBox.innerHTML = `ℹ️ Updated! Note: ${laterCount} later ${comp} entr${laterCount === 1 ? 'y exists' : 'ies exist'} — check their running balances if the value changed.`;
+    }
+  }
   return false;
 }
 
 function resetBalForm() {
   const f = document.getElementById('bal-form');
-  if (f) f.reset();
+  if (f) {
+    f.reset();
+    f.dataset.loanSavedValue = '';
+    f.dataset.legacyReVal = '';
+  }
   document.getElementById('bal-edit-id').value = '';
   document.getElementById('bal-submit-btn').textContent = 'Save Balance';
   document.getElementById('bal-cancel-btn').style.display = 'none';
   document.getElementById('bal-date').value = localDateStr();
-  document.getElementById('bal-contribution').value = '0';
+  const contribEl = document.getElementById('bal-contribution');
+  contribEl.value = '0';
+  contribEl.dataset.exitAutofill = '';
   document.getElementById('bal-interest').value = '0';
-  document.getElementById('bal-value-input').value = '';
+  const valInput = document.getElementById('bal-value-input');
+  valInput.value = '';
+  valInput.dataset.manual = '';
   const disbEl = document.getElementById('bal-disbursement');
   if (disbEl) disbEl.value = '0';
+  const disbRow = document.getElementById('bal-loan-disb-row');
+  if (disbRow) disbRow.dataset.showCombined = '';
   const mileEl = document.getElementById('bal-milestone');
   if (mileEl) mileEl.value = '0';
   const mileDisp = document.getElementById('bal-milestone-display');
@@ -9602,48 +10179,116 @@ function resetBalForm() {
   const propSelfEl = document.getElementById('bal-prop-self');
   if (propSelfEl) propSelfEl.value = '0';
   const sumBox = document.getElementById('bal-re-loan-summary');
-  if (sumBox) sumBox.style.display = 'none';
+  if (sumBox) { sumBox.style.display = 'none'; sumBox.classList.remove('warn'); }
   ['bal-prop-bank-hint', 'bal-prop-self-hint', 'bal-disbursement-hint', 'bal-contrib-hint', 'bal-interest-hint', 'bal-value-input-hint'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.textContent = ''; el.style.display = 'none'; }
   });
+  clearBalFormError();
   document.getElementById('bal-exit-all').checked = false;
+  _currentBalAction = 'add';
   updateBalComputedValue();
 }
 
 function editBal(id) {
   const b = (balances || []).find(x => x.id === id);
   if (!b) return;
-  switchTab('manage'); // editing may be triggered from the Transaction Log (Periodic Performance tab)
+  if (typeof switchTab === 'function') switchTab('manage'); // editing may be triggered from the Transaction Log (Periodic Performance tab)
+  clearBalFormError();
+  const form = document.getElementById('bal-form');
+  if (form) {
+    form.dataset.loanSavedValue = '';
+    form.dataset.legacyReVal = '';
+  }
+  const disbRow = document.getElementById('bal-loan-disb-row');
+  if (disbRow) disbRow.dataset.showCombined = '';
+
   document.getElementById('bal-edit-id').value = b.id;
   document.getElementById('bal-component').value = b.component;
   document.getElementById('bal-date').value = b.date;
   document.getElementById('bal-exit-all').checked = false;
-  document.getElementById('bal-contribution').value = b.contribution ? formatIndianNumber(Math.max(0, b.contribution)) : '0';
-  document.getElementById('bal-interest').value = b.interest ? formatIndianNumber(b.interest) : '0';
+  const contribEl = document.getElementById('bal-contribution');
+  contribEl.dataset.exitAutofill = '';
   const valInput = document.getElementById('bal-value-input');
-  if (valInput) valInput.value = b.component === 'LOAN-HOME' ? formatIndianNumber(Math.abs(b.value)) : formatIndianNumber(b.value);
+  if (valInput) valInput.dataset.manual = '';
+
+  if (b.component === 'LOAN-HOME') {
+    const hasDisb = (b.disbursement || 0) > 0 || (b.contribution || 0) < 0;
+    const disbAmt = b.disbursement ? b.disbursement : ((b.contribution || 0) < 0 ? Math.abs(b.contribution) : 0);
+    const repaidAmt = (b.contribution || 0) > 0 ? b.contribution : 0;
+    const intAmt = (b.interest || 0) > 0 ? b.interest : 0;
+
+    if (hasDisb && !repaidAmt && !intAmt) {
+      _currentBalAction = 'disbursement';
+    } else if (repaidAmt > 0 && !intAmt && !hasDisb) {
+      _currentBalAction = 'prepay';
+    } else if (!repaidAmt && !intAmt && !hasDisb) {
+      _currentBalAction = 'balance';
+      if (valInput) valInput.dataset.manual = '1';
+    } else {
+      _currentBalAction = 'emi';
+      if (hasDisb && disbRow) disbRow.dataset.showCombined = '1';
+    }
+    if (form) form.dataset.loanSavedValue = String(b.value);
+    contribEl.value = repaidAmt ? formatIndianNumber(repaidAmt) : '0';
+    document.getElementById('bal-interest').value = intAmt ? formatIndianNumber(intAmt) : '0';
+    const disbEl = document.getElementById('bal-disbursement');
+    if (disbEl) disbEl.value = disbAmt ? formatIndianNumber(disbAmt) : '0';
+    if (valInput) valInput.value = formatIndianNumber(Math.abs(b.value));
+  } else if (b.component === 'RE-PROP') {
+    _currentBalAction = 'add';
+    const bankAmt = b.bankDisbursement || 0;
+    const selfAmt = b.contribution ? Math.max(0, b.contribution) : 0;
+    const bankEl = document.getElementById('bal-prop-bank');
+    if (bankEl) bankEl.value = bankAmt ? formatIndianNumber(bankAmt) : '0';
+    const selfEl = document.getElementById('bal-prop-self');
+    if (selfEl) selfEl.value = selfAmt ? formatIndianNumber(selfAmt) : '0';
+    contribEl.value = selfAmt ? formatIndianNumber(selfAmt) : '0';
+    document.getElementById('bal-interest').value = '0';
+    if (!bankAmt && !selfAmt && form) form.dataset.legacyReVal = String(b.value);
+    if (valInput) valInput.value = formatIndianNumber(b.value);
+  } else {
+    const rawContrib = Number(b.contribution) || 0;
+    if (rawContrib < 0) {
+      _currentBalAction = 'withdraw';
+      contribEl.value = formatIndianNumber(Math.abs(rawContrib));
+    } else {
+      _currentBalAction = 'add';
+      contribEl.value = rawContrib ? formatIndianNumber(rawContrib) : '0';
+    }
+    document.getElementById('bal-interest').value = b.interest ? formatIndianNumber(b.interest) : '0';
+    if (valInput) {
+      valInput.value = formatIndianNumber(b.value);
+      if (NPS_BAL_COMPONENTS.has(b.component)) valInput.dataset.manual = '1';
+    }
+  }
+
   document.getElementById('bal-value').value = b.value;
-  const disbEl = document.getElementById('bal-disbursement');
-  if (disbEl) disbEl.value = b.disbursement ? formatIndianNumber(b.disbursement) : (b.component === 'LOAN-HOME' && b.contribution < 0 ? formatIndianNumber(Math.abs(b.contribution)) : '0');
-  const bankEl = document.getElementById('bal-prop-bank');
-  if (bankEl) bankEl.value = b.bankDisbursement ? formatIndianNumber(b.bankDisbursement) : '0';
-  const selfEl = document.getElementById('bal-prop-self');
-  if (selfEl) selfEl.value = b.contribution ? formatIndianNumber(Math.max(0, b.contribution)) : '0';
   document.getElementById('bal-note').value = b.note || '';
   document.getElementById('bal-submit-btn').textContent = 'Update Balance';
   document.getElementById('bal-cancel-btn').style.display = '';
   updateBalComputedValue();
-  document.getElementById('bal-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (form && typeof form.scrollIntoView === 'function') {
+    form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 }
 
 function removeBal(id) {
   const b = (balances || []).find(x => x.id === id);
   if (!confirm('Delete this balance entry?')) return;
-  if (b && (b.component === 'RE-PROP' || b.component === 'LOAN-HOME')) {
-    const counterpartComp = b.component === 'RE-PROP' ? 'LOAN-HOME' : 'RE-PROP';
-    const counterpart = (balances || []).find(x => x.component === counterpartComp && x.date === b.date);
-    if (counterpart && confirm(`Also delete the matching ${counterpartComp === 'LOAN-HOME' ? 'Home Loan' : 'Real Estate'} entry from ${b.date} to keep property and loan in sync?`)) {
+  if (b && b.component === 'RE-PROP') {
+    const counterpart = (balances || []).find(x =>
+      x.component === 'LOAN-HOME' && (
+        x.linkedPropId === b.id ||
+        (!x.linkedPropId && x.date === b.date && x.disbursement > 0 && !x.contribution && !x.interest)
+      )
+    );
+    if (counterpart && confirm(`Also delete the matching Home Loan disbursement entry from ${b.date} to keep property and loan in sync?`)) {
+      deleteBalance(counterpart.id);
+    }
+  } else if (b && b.component === 'LOAN-HOME' && b.linkedPropId) {
+    const counterpart = (balances || []).find(x => x.id === b.linkedPropId);
+    if (counterpart && confirm(`Also delete the matching Real Estate entry from ${b.date} to keep property and loan in sync?`)) {
       deleteBalance(counterpart.id);
     }
   }

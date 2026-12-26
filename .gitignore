@@ -11,6 +11,7 @@ __pycache__/
 
 # Build/deploy staging
 _site/
+.local/
 
 # Scratch/temp scripts & plaintext data dumps (NEVER commit)
 refactor.py

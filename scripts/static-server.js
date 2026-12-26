@@ -34,6 +34,7 @@ const ALLOWED_PROXY_HOSTS = new Set([
 
 const PUBLIC_ROOT_FILES = new Set([
   '/index.html',
+  '/utpalaa.html',
   '/style.css',
   '/app.js',
   '/auth.js',
@@ -41,7 +42,7 @@ const PUBLIC_ROOT_FILES = new Set([
   '/manifest.json',
 ]);
 
-const PUBLIC_DIR_PREFIXES = ['/js/', '/vendor/', '/icons/', '/data/'];
+const PUBLIC_DIR_PREFIXES = ['/js/', '/css/', '/vendor/', '/icons/', '/data/'];
 
 function isLocalOrigin(origin) {
   if (!origin) return true;
@@ -101,7 +102,11 @@ function handleCommitData(req, res) {
       console.error('Commit failed:', errMsg);
       const statusCode = e && e.statusCode ? e.statusCode : 500;
       res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Commit failed: ' + errMsg }));
+      res.end(JSON.stringify({
+        error: 'Commit failed: ' + errMsg,
+        networkTimeout: !!(e && e.networkTimeout),
+        savedLocally: !!(e && e.savedLocally),
+      }));
     }
   });
 }

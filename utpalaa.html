@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f19">
+  <title>Property Payment, Documents &amp; Cash Flow Tracker</title>
+  <link rel="stylesheet" href="css/utpalaa.css?v=9">
+  <script defer src="vendor/chart.umd.js"></script>
+  <script defer src="vendor/xlsx.core.min.js"></script>
+  <script>
+    window.__isGitHubPages = window.location.hostname.includes('github.io') ||
+                             window.location.hostname.includes('pages.dev') ||
+                             (!window.location.hostname.includes('localhost') &&
+                              !window.location.hostname.includes('127.0.0.1'));
+    window.__staticMode = window.__isGitHubPages;
+    window.__detectStaticMode = async () => {
+      if (window.__isGitHubPages) return (window.__staticMode = true);
+      try {
+        const r = await fetch('api/session', { headers: { Accept: 'application/json' } });
+        if (r.status === 401) {
+          window.__staticMode = false;
+        } else if (r.ok) {
+          const ct = r.headers.get('content-type') || '';
+          const body = ct.includes('json') ? await r.json().catch(() => null) : null;
+          window.__staticMode = !(body && typeof body.authenticated !== 'undefined');
+        } else {
+          window.__staticMode = true;
+        }
+      } catch (_) {
+        window.__staticMode = true;
+      }
+      return window.__staticMode;
+    };
+    window.__staticModeReady = window.__detectStaticMode();
+  </script>
+  <script defer src="js/crypto.js?v=196"></script>
+  <script defer src="auth.js?v=196"></script>
+  <script defer src="js/api.js?v=196"></script>
+  <script defer src="js/utpalaa-data.js?v=9"></script>
+  <script defer src="js/utpalaa-dashboard.js?v=9"></script>
+</head>
+<body>
+  <div class="app-shell app-container" style="display:none;">
+    <header class="top-header">
+      <div>
+        <div class="brand-eyebrow">
+          <span>🏡 Property Payment, Documents &amp; Cash Flow Repository</span>
+        </div>
+        <h1 class="brand-title" id="hdr-project-title">Property Payment Tracker</h1>
+        <div class="brand-sub" id="hdr-sub">
+          <span class="brand-chip" id="hdr-flat-chip">—</span>
+          <span id="hdr-owners"></span>
+          <span id="hdr-area"></span>
+          <span id="hdr-possession"></span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <a class="btn" href="index.html#home-loan-panel" title="Return to Portfolio Analytics — Real Estate &amp; Home Loan">← Portfolio</a>
+        <span class="save-badge" id="save-status" role="status" aria-live="polite">Encrypted</span>
+        <a class="btn" id="btn-open-drive-folder" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">📁 Drive Folder</a>
+        <button type="button" class="btn btn-primary" id="btn-quick-log-payment">+ Log Payment</button>
+        <button type="button" class="btn btn-success" id="btn-commit-utpalaa" style="display:none;" title="Encrypt with your password and push to GitHub Pages">🚀 Commit</button>
+        <button type="button" class="btn" id="btn-export-xlsx" title="Download multi-sheet Excel workbook">Export .xlsx</button>
+        <button type="button" class="btn" id="btn-export-json" title="Backup decrypted tracker state as JSON">Backup JSON</button>
+        <button type="button" class="btn" id="btn-import-json" title="Restore tracker state from JSON backup">Import JSON</button>
+        <input type="file" id="import-json-input" accept=".json,application/json" hidden>
+        <button type="button" class="btn btn-ghost" id="btn-open-reset" title="Discard local edits and reload encrypted cloud data">Reload</button>
+      </div>
+    </header>
+
+    <div class="tabs-bar" role="tablist" aria-label="Property payment tracker sections" id="main-tablist">
+      <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" tabindex="0" data-panel="panel-overview">Overview</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-schedule" aria-selected="false" tabindex="-1" data-panel="panel-schedule">Schedule <span class="tab-count" id="count-milestones">0</span></button>
+      <button type="button" role="tab" class="tab-btn" id="tab-payments" aria-selected="false" tabindex="-1" data-panel="panel-payments">Receipts <span class="tab-count" id="count-payments">0</span></button>
+      <button type="button" role="tab" class="tab-btn" id="tab-cashflow" aria-selected="false" tabindex="-1" data-panel="panel-cashflow">Cash Flow Plan</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-tds" aria-selected="false" tabindex="-1" data-panel="panel-tds">TDS &amp; Co-Owners</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-docs" aria-selected="false" tabindex="-1" data-panel="panel-docs">Documents <span class="tab-count" id="count-docs">0</span></button>
+      <button type="button" role="tab" class="tab-btn" id="tab-cost" aria-selected="false" tabindex="-1" data-panel="panel-cost">Cost Sheet</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-reco" aria-selected="false" tabindex="-1" data-panel="panel-reco">Reco &amp; Sync</button>
+    </div>
+
+    <div id="live-announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+    <main>
+      <!-- ═══════════════ TAB 1: OVERVIEW ═══════════════ -->
+      <section role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
+        <div class="panel-inner">
+          <div class="kpi-grid" id="overview-kpis"></div>
+
+          <div class="card progress-card">
+            <div class="progress-header">
+              <div>
+                <h2 class="card-title">Funding &amp; Completion Progress</h2>
+                <p class="card-subtitle" id="progress-subtitle">Breakdown across Bank Loan, Self Payments &amp; TDS</p>
+              </div>
+              <strong class="text-sky" id="progress-pct-label" style="font-size:1.35rem;font-variant-numeric:tabular-nums;">0%</strong>
+            </div>
+            <div class="progress-track" id="progress-track" role="img" aria-label="Payment progress by funding source"></div>
+            <div class="progress-legend" id="progress-legend"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Unit &amp; Cost Snapshot</h2>
+                <p class="card-subtitle" id="overview-unit-sub">Property specifications and derived per-sq.ft rates</p>
+              </div>
+              <button type="button" class="btn btn-sm" data-goto-tab="tab-cost">Edit Specs &amp; Cost Sheet →</button>
+            </div>
+            <div class="spec-strip" id="overview-specs"></div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Funding Source Mix (Paid)</h2>
+                  <p class="card-subtitle">Actual receipts logged across Loan, Self &amp; TDS</p>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chart-funding-donut"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Cumulative Outflow Timeline</h2>
+                  <p class="card-subtitle">Projected schedule vs. actual paid to date (₹ Lakhs)</p>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chart-cumulative"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">All-In Cost Breakdown</h2>
+                  <p class="card-subtitle">Base consideration, extras, deposits, GST &amp; govt charges</p>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chart-cost-breakdown"></canvas></div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Action Items</h2>
+                  <p class="card-subtitle">Open reminders (full reconciliation audit lives in Reco &amp; Sync)</p>
+                </div>
+                <button type="button" class="btn btn-sm" data-goto-tab="tab-reco">Full Audit →</button>
+              </div>
+              <div class="alerts-list" id="overview-alerts"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Next Projected Milestones</h2>
+                  <p class="card-subtitle">Estimated construction-linked &amp; statutory schedule</p>
+                </div>
+                <button type="button" class="btn btn-sm" data-goto-tab="tab-cashflow">Cash Flow Plan →</button>
+              </div>
+              <div id="overview-upcoming"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 2: PAYMENT SCHEDULE ═══════════════ -->
+      <section role="tabpanel" id="panel-schedule" aria-labelledby="tab-schedule" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Milestone Payment Schedule</h2>
+                <p class="card-subtitle">Click any linked Invoice # to open the original PDF in Drive · Receipt Reco &amp; Pending are live-computed</p>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-export-schedule-csv">Export CSV</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-add-milestone">+ Add Milestone</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <input type="search" class="search-input" id="schedule-search" placeholder="Search milestone, invoice #, comment..." aria-label="Search payment milestones">
+              <div class="filter-pills" id="schedule-filters" role="group" aria-label="Filter milestones">
+                <button type="button" class="pill-btn active" data-filter="all">All</button>
+                <button type="button" class="pill-btn" data-filter="builder">Builder</button>
+                <button type="button" class="pill-btn" data-filter="govt">Govt / Statutory</button>
+                <button type="button" class="pill-btn" data-filter="settled">Settled</button>
+                <button type="button" class="pill-btn" data-filter="variance">Variance / Partial</button>
+                <button type="button" class="pill-btn" data-filter="upcoming">Upcoming</button>
+              </div>
+            </div>
+
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="schedule-table-caption">
+              <table class="data-table" id="schedule-table">
+                <caption id="schedule-table-caption">Complete payment milestones with Drive invoice links, Bank/Self/TDS splits, projected dates, receipt reconciliation, and pending balance</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="0">ID <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" data-type="text"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="1">Particulars <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="2">% <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="3">Base <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="4">Addl. Cost <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="5">GST <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="6">Total Due <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col">Invoice # / Doc</th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="8">Plan Bank <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="9">Plan Self <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="10">TDS Co-1 <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="11">TDS Co-2 <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="12">Total TDS <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" data-type="text"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="13">Month <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="14">Receipt Reco <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col" class="th-right" data-type="number"><button type="button" class="th-sort-btn" aria-description="Sortable" data-col="15">Pending <span class="sort-ind" aria-hidden="true"></span></button></th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Comment</th>
+                    <th scope="col" class="th-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="schedule-tbody"></tbody>
+                <tfoot id="schedule-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 3: PAYMENTS & RECEIPTS ═══════════════ -->
+      <section role="tabpanel" id="panel-payments" aria-labelledby="tab-payments" hidden="until-found">
+        <div class="panel-inner">
+          <div class="kpi-grid" id="payments-kpis"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Payments, Receipts &amp; Challan Ledger</h2>
+                <p class="card-subtitle">Verified dates, Doc Nos, Bank refs &amp; direct Drive links to every receipt, challan, Form 141 &amp; Form 132 PDF</p>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-export-payments-csv">Export CSV</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-add-payment">+ Log Payment / Receipt</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <input type="search" class="search-input" id="payments-search" placeholder="Search receipt #, challan #, bank ref, doc, notes..." aria-label="Search payments">
+              <select class="select-input" id="payments-type-filter" aria-label="Filter by payment type">
+                <option value="all">All Types</option>
+                <option value="Payment">Payment</option>
+                <option value="TDS Aritra">TDS Co-Owner 1</option>
+                <option value="TDS Anchal">TDS Co-Owner 2</option>
+                <option value="Stamp Duty">Stamp Duty</option>
+                <option value="Govt Charges">Govt Charges</option>
+                <option value="Adjustment / Refund">Adjustment / Refund</option>
+              </select>
+              <select class="select-input" id="payments-source-filter" aria-label="Filter by funding source">
+                <option value="all">All Sources</option>
+                <option value="SBI Loan">Bank Loan</option>
+                <option value="Self">Self</option>
+                <option value="TDS Aritra">TDS Co-Owner 1</option>
+                <option value="TDS Anchal">TDS Co-Owner 2</option>
+              </select>
+              <select class="select-input" id="payments-ms-filter" aria-label="Filter by milestone">
+                <option value="all">All Milestones</option>
+              </select>
+              <div class="filter-pills" id="payments-view-toggle" role="group" aria-label="View mode">
+                <button type="button" class="pill-btn active" data-view="flat">Flat Ledger</button>
+                <button type="button" class="pill-btn" data-view="grouped">Group by Receipt / Challan</button>
+              </div>
+            </div>
+
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="payments-table-caption">
+              <table class="data-table" id="payments-table">
+                <caption id="payments-table-caption">Payment receipt ledger linked to milestones and Google Drive documents</caption>
+                <thead id="payments-thead"></thead>
+                <tbody id="payments-tbody"></tbody>
+                <tfoot id="payments-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 4: CASH FLOW PLAN ═══════════════ -->
+      <section role="tabpanel" id="panel-cashflow" aria-labelledby="tab-cashflow" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Projected Cash Flow Plan</h2>
+                <p class="card-subtitle">Construction-linked cash flow forecast across upcoming stages</p>
+              </div>
+            </div>
+
+            <div class="slider-bar">
+              <label for="cf-loan-pct" style="font-weight:600;font-size:0.86rem;">Bank Funding (% of Non-TDS Builder Demand):</label>
+              <input type="range" id="cf-loan-pct" min="0" max="100" step="1" value="100">
+              <strong class="text-sky" id="cf-loan-pct-label" style="font-size:1.05rem;min-width:44px;">100%</strong>
+              <div class="filter-pills" id="cf-presets" role="group" aria-label="Bank funding presets">
+                <button type="button" class="pill-btn active" data-pct="100">100% Non-TDS (~99%)</button>
+                <button type="button" class="pill-btn" data-pct="90">90%</button>
+                <button type="button" class="pill-btn" data-pct="85">85%</button>
+                <button type="button" class="pill-btn" data-pct="80">80%</button>
+              </div>
+              <span class="text-secondary" style="font-size:0.78rem;width:100%;">At 100%, the bank funds the full non-TDS slab invoice (~99.05% of gross); you fund 1% TDS during construction plus handover extras &amp; final stamp duty.</span>
+            </div>
+
+            <div class="kpi-grid" id="cf-year-kpis"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Projected Outflow by Milestone (Bank vs TDS vs Self Cash)</h2>
+                <p class="card-subtitle">Stacked projection in ₹ Lakhs</p>
+              </div>
+            </div>
+            <div class="chart-box" style="height:310px;"><canvas id="chart-cashflow"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Milestone-by-Milestone Cash Flow Forecast</h2>
+                <p class="card-subtitle">All remaining construction &amp; statutory commitments</p>
+              </div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Cash flow projection table">
+              <table class="data-table compact" id="cf-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Est. Month</th>
+                    <th scope="col">M#</th>
+                    <th scope="col">Milestone</th>
+                    <th scope="col" class="th-right">Total Due</th>
+                    <th scope="col" class="th-right">Est. Bank Loan</th>
+                    <th scope="col" class="th-right">Est. 1% TDS</th>
+                    <th scope="col" class="th-right">Est. Extra Self</th>
+                    <th scope="col" class="th-right">Cumulative Paid</th>
+                  </tr>
+                </thead>
+                <tbody id="cf-tbody"></tbody>
+                <tfoot id="cf-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 5: TDS & CO-OWNERS ═══════════════ -->
+      <section role="tabpanel" id="panel-tds" aria-labelledby="tab-tds" hidden="until-found">
+        <div class="panel-inner">
+          <div class="kpi-grid" id="tds-kpis"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Form 141 (replaced 26QB) &amp; Form 132 (replaced 16B) Guide</h2>
+                <p class="card-subtitle">Income-tax Act, 2025 compliance workflow (1% TDS on property purchase u/s 393(1) &amp; 395(4))</p>
+              </div>
+              <a class="btn btn-sm" id="btn-tds-guide-pdf" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">📎 TDS Process Guide PDF</a>
+            </div>
+            <div class="guide-steps">
+              <div class="guide-box">
+                <h3>1. Form 141 (replaced Form 26QB)</h3>
+                <ul>
+                  <li>From <strong>1 April 2026</strong>, <strong>Form 141</strong> (u/s 393(1)) replaced <strong>Form 26QB</strong> (old u/s 194-IA) for 1% TDS on property purchases ≥ ₹50 lakh.</li>
+                  <li>File &amp; pay on the Income Tax e-filing portal (e-Pay Tax) within <strong>30 days from the end of the month</strong> of each payment.</li>
+                </ul>
+              </div>
+              <div class="guide-box" style="border-left-color:var(--accent-green);">
+                <h3>2. Form 132 (replaced Form 16B)</h3>
+                <ul id="tds-cert-guide-summary">
+                  <li>Under the <strong>Income-tax Act, 2025</strong> (u/s 395(4)), <strong>Form No. 132</strong> replaced <strong>Form 16B</strong> as the official TDS Certificate downloaded from TRACES.</li>
+                  <li>Download Form 132 from TRACES for each buyer PAN and share with the developer CRM for tax credit records.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col" id="tds-owner-cards"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Challan Register (Form 141 · 1% TDS u/s 393(1))</h2>
+                <p class="card-subtitle">Aggregated by acknowledgement reference with linked Drive PDFs</p>
+              </div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="challan-table-caption">
+              <table class="data-table compact" id="challan-table">
+                <caption id="challan-table-caption">TDS challans grouped by acknowledgement reference with Drive PDF links</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Ack / Challan #</th>
+                    <th scope="col">Owner</th>
+                    <th scope="col">Date</th>
+                    <th scope="col">Milestones Covered</th>
+                    <th scope="col" class="th-right">Total Amount</th>
+                    <th scope="col">Form 141 (26QB)</th>
+                    <th scope="col">Form 132 (16B)</th>
+                    <th scope="col">Drive Docs</th>
+                  </tr>
+                </thead>
+                <tbody id="challan-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Per-Milestone TDS Compliance Check</h2>
+                  <p class="card-subtitle">Expected 1% on Base Consideration (excl. GST) vs. Actual TDS logged</p>
+                </div>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="tds-ms-caption" style="max-block-size:400px;">
+                <table class="data-table compact" id="tds-ms-table">
+                  <caption id="tds-ms-caption">Milestone-by-milestone TDS comparison</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">M#</th>
+                      <th scope="col">Milestone</th>
+                      <th scope="col" class="th-right">Base (Excl. GST)</th>
+                      <th scope="col" class="th-right">1% Expected</th>
+                      <th scope="col" class="th-right">TDS Logged</th>
+                      <th scope="col" class="th-right">Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tds-ms-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Quick 1% TDS / Form 141 Calculator</h2>
+                  <p class="card-subtitle">Plan co-owner split for upcoming floor-slab milestones</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="calc-ms-select">Pick Upcoming Milestone</label>
+                  <select id="calc-ms-select"></select>
+                </div>
+                <div class="form-field">
+                  <label for="calc-base-amount">Base Amount (Excl. GST) ₹</label>
+                  <input type="number" id="calc-base-amount" value="0" step="0.01">
+                </div>
+                <div class="form-field">
+                  <label for="calc-split-pct">Co-Owner 1 Share (%)</label>
+                  <input type="number" id="calc-split-pct" value="50" min="0" max="100">
+                </div>
+                <div class="form-field">
+                  <label for="calc-deduct-date">Deduction Date</label>
+                  <input type="date" id="calc-deduct-date">
+                </div>
+              </div>
+              <div class="form-preview" id="calc-output" style="margin-top:0.9rem;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 6: DOCUMENTS VAULT ═══════════════ -->
+      <section role="tabpanel" id="panel-docs" aria-labelledby="tab-docs" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Follow-Up Items</h2>
+                <p class="card-subtitle">Pending actions or optional archive items</p>
+              </div>
+              <a class="btn btn-sm" id="btn-docs-drive-folder" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Drive Folder ↗</a>
+            </div>
+            <div class="alerts-list" id="missing-docs-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" id="docs-repo-title">Encrypted Document Repository</h2>
+                <p class="card-subtitle">Single-point index to Agreements, Demand Notices, Receipts, TDS, Loan Docs &amp; Layouts</p>
+              </div>
+            </div>
+            <div class="toolbar">
+              <input type="search" class="search-input" id="docs-search" placeholder="Search document name, invoice #, tag..." aria-label="Search Drive documents">
+              <div class="filter-pills" id="docs-filters" role="group" aria-label="Filter documents by folder">
+                <button type="button" class="pill-btn active" data-folder="all">All</button>
+                <button type="button" class="pill-btn" data-folder="Agreements">Agreements</button>
+                <button type="button" class="pill-btn" data-folder="Demand Notice">Demand Notice</button>
+                <button type="button" class="pill-btn" data-folder="Payment Receipts">Payment Receipts</button>
+                <button type="button" class="pill-btn" data-folder="TDS">TDS</button>
+                <button type="button" class="pill-btn" data-folder="SBI Home Loan">Loan Docs</button>
+                <button type="button" class="pill-btn" data-folder="Layouts">Layouts</button>
+              </div>
+            </div>
+            <div class="doc-grid" id="docs-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 7: COST SHEET & SPECS ═══════════════ -->
+      <section role="tabpanel" id="panel-cost" aria-labelledby="tab-cost" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Property Profile &amp; Ownership</h2>
+                <p class="card-subtitle">Flat specifications, areas, parkings, lender &amp; registration metadata</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-save-property">Save Property Details</button>
+            </div>
+            <form id="property-form" class="form-grid"></form>
+            <div class="spec-strip" id="cost-derived-rates" style="margin-top:1rem;"></div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Part I — Consideration</h2>
+                  <p class="card-subtitle">Apartment price &amp; infrastructure charges</p>
+                </div>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Part I Consideration">
+                <table class="data-table compact" id="cost-part1-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Particulars</th>
+                      <th scope="col" class="th-right">Base (₹)</th>
+                      <th scope="col" class="th-right">GST %</th>
+                      <th scope="col" class="th-right">Taxes (₹)</th>
+                      <th scope="col" class="th-right">Total Incl. GST</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cost-part1-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Part II — Maintenance &amp; Deposits</h2>
+                  <p class="card-subtitle">Advance maintenance, security deposit, sinking fund &amp; club charges</p>
+                </div>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Part II Maintenance and Deposits">
+                <table class="data-table compact" id="cost-part2-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Particulars</th>
+                      <th scope="col" class="th-right">Base (₹)</th>
+                      <th scope="col" class="th-right">GST %</th>
+                      <th scope="col" class="th-right">Taxes (₹)</th>
+                      <th scope="col" class="th-right">Total Incl. GST</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cost-part2-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Cost Sheet ↔ Milestone Schedule Cross-Check</h2>
+                <p class="card-subtitle">Ensures Part I + Part II always matches the sum of builder milestones</p>
+              </div>
+            </div>
+            <div id="cost-crosscheck"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════ TAB 8: RECONCILIATION & SYNC ═══════════════ -->
+      <section role="tabpanel" id="panel-reco" aria-labelledby="tab-reco" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Reconciliation &amp; Audit Matrix</h2>
+                <p class="card-subtitle">Cross-checks across Cost Sheet, Invoices, Receipts, TDS Challans &amp; Govt Charges</p>
+              </div>
+            </div>
+            <div class="alerts-list" id="reco-alerts"></div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Reconciliation Matrix" style="margin-top:1rem;">
+              <table class="data-table compact" id="reco-matrix-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Check Item</th>
+                    <th scope="col" class="th-right">Baseline Sheet</th>
+                    <th scope="col" class="th-right">Verified Live</th>
+                    <th scope="col" class="th-right">Difference</th>
+                    <th scope="col">Explanation</th>
+                  </tr>
+                </thead>
+                <tbody id="reco-matrix-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">AntiGravity-Portfolio Integration Bridge</h2>
+                <p class="card-subtitle">Live encrypted sync with <code>RE-PROP</code> &amp; <code>LOAN-HOME</code> in your Portfolio Analytics dashboard</p>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                <a class="btn btn-sm" href="index.html#home-loan-panel">← Open Portfolio Real Estate</a>
+                <button type="button" class="btn btn-sm" id="btn-copy-sync">Copy Sync JSON</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-download-sync">Download Sync JSON</button>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-bottom:1rem;">
+              <div class="form-field">
+                <label for="loan-principal-repaid">Loan Principal Repaid to Date (₹)</label>
+                <input type="number" id="loan-principal-repaid" min="0" step="1">
+              </div>
+              <div class="form-field">
+                <label for="loan-interest-paid">Cumulative Interest Paid (₹)</label>
+                <input type="number" id="loan-interest-paid" min="0" step="1">
+              </div>
+              <div class="form-field">
+                <label for="loan-sanctioned">Sanctioned Loan Limit (₹)</label>
+                <input type="number" id="loan-sanctioned" min="0" step="1">
+              </div>
+              <div class="form-field">
+                <label for="loan-rate">Current Interest Rate (% p.a.)</label>
+                <input type="number" id="loan-rate" min="0" max="20" step="0.05">
+              </div>
+            </div>
+
+            <div class="kpi-grid" id="sync-kpis" style="margin-bottom:1rem;"></div>
+
+            <div class="alert-item" style="margin-bottom:1rem;">
+              <div>🔒</div>
+              <div class="alert-body">
+                <strong>End-to-End Encrypted:</strong> Property data lives in <code>data/utpalaa.json</code> as an AES-256-GCM ciphertext envelope unlocked by the same dashboard password as your Portfolio Analytics app. Click <strong>Commit</strong> in the header after any edit to encrypt &amp; sync to GitHub Pages.
+              </div>
+            </div>
+
+            <pre class="code-box" id="sync-json-preview"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ═══════════════ MODALS (native <dialog>) ═══════════════ -->
+  <dialog class="modal" id="modal-milestone" aria-labelledby="modal-milestone-title" closedby="any">
+    <form method="dialog" id="form-milestone">
+      <div class="modal-header">
+        <h1 id="modal-milestone-title">Edit Milestone</h1>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="modal-milestone" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="ms-edit-id">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="ms-id-num">Milestone ID</label>
+            <input type="number" id="ms-id-num" required min="1" step="1">
+          </div>
+          <div class="form-field">
+            <label for="ms-category">Category</label>
+            <select id="ms-category">
+              <option value="builder">Builder</option>
+              <option value="govt">Govt / Statutory</option>
+            </select>
+          </div>
+          <div class="form-field full">
+            <label for="ms-name">Particulars / Stage Name</label>
+            <input type="text" id="ms-name" required>
+          </div>
+          <div class="form-field">
+            <label for="ms-pct">Percentage (%)</label>
+            <input type="number" id="ms-pct" step="0.01" min="0">
+          </div>
+          <div class="form-field">
+            <label for="ms-base">Base Amount (₹)</label>
+            <input type="number" id="ms-base" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-add">Additional Cost (₹)</label>
+            <input type="number" id="ms-add" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-gst">GST (₹)</label>
+            <input type="number" id="ms-gst" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-invoice">Invoice #</label>
+            <input type="text" id="ms-invoice">
+          </div>
+          <div class="form-field">
+            <label for="ms-month">Target / Projected Month</label>
+            <input type="month" id="ms-month">
+          </div>
+          <div class="form-field full">
+            <label for="ms-invoice-url">Drive Invoice PDF Link (optional)</label>
+            <input type="url" id="ms-invoice-url" placeholder="https://drive.google.com/file/d/.../view">
+          </div>
+          <div class="form-field">
+            <label for="ms-projected">Month Type</label>
+            <select id="ms-projected">
+              <option value="false">Actual / Confirmed</option>
+              <option value="true">Projected Estimate</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="ms-status">Manual Status Override</label>
+            <select id="ms-status">
+              <option value="upcoming">Upcoming</option>
+              <option value="invoiced">Invoiced / Due</option>
+              <option value="partial">Partial</option>
+              <option value="settled">Settled</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="ms-sbi">Planned Bank Loan (₹)</label>
+            <input type="number" id="ms-sbi" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-self">Planned Self (₹)</label>
+            <input type="number" id="ms-self" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-tds-aritra">Planned TDS Co-Owner 1 (₹)</label>
+            <input type="number" id="ms-tds-aritra" step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="ms-tds-anchal">Planned TDS Co-Owner 2 (₹)</label>
+            <input type="number" id="ms-tds-anchal" step="0.01">
+          </div>
+          <div class="form-field full">
+            <label for="ms-comment">Comment / Notes</label>
+            <textarea id="ms-comment" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="form-preview" id="ms-modal-preview"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger" id="btn-delete-milestone" style="margin-right:auto;display:none;">Delete Milestone</button>
+        <button type="button" class="btn" data-close-modal="modal-milestone">Cancel</button>
+        <button type="submit" class="btn btn-primary" value="save">Save Milestone</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-payment" aria-labelledby="modal-payment-title" closedby="any">
+    <form method="dialog" id="form-payment">
+      <div class="modal-header">
+        <h1 id="modal-payment-title">Log Payment / Receipt</h1>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="modal-payment" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="pay-edit-id">
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="pay-milestone">Linked Milestone</label>
+            <select id="pay-milestone" required></select>
+          </div>
+          <div class="form-field">
+            <label for="pay-receipt">Receipt / Document #</label>
+            <input type="text" id="pay-receipt" required>
+          </div>
+          <div class="form-field">
+            <label for="pay-challan">TDS Ack / Challan # (optional)</label>
+            <input type="text" id="pay-challan">
+          </div>
+          <div class="form-field">
+            <label for="pay-bank-ref">Bank NEFT / UTR Ref (optional)</label>
+            <input type="text" id="pay-bank-ref">
+          </div>
+          <div class="form-field">
+            <label for="pay-doc-no">Doc / GRN # (optional)</label>
+            <input type="text" id="pay-doc-no">
+          </div>
+          <div class="form-field">
+            <label for="pay-amount">Amount (₹)</label>
+            <input type="number" id="pay-amount" required step="0.01">
+          </div>
+          <div class="form-field">
+            <label for="pay-date">Payment / Challan Date</label>
+            <input type="date" id="pay-date" required>
+          </div>
+          <div class="form-field">
+            <label for="pay-type">Type</label>
+            <select id="pay-type">
+              <option value="Payment">Payment</option>
+              <option value="TDS Aritra">TDS Co-Owner 1</option>
+              <option value="TDS Anchal">TDS Co-Owner 2</option>
+              <option value="Stamp Duty">Stamp Duty</option>
+              <option value="Govt Charges">Govt Charges</option>
+              <option value="Adjustment / Refund">Adjustment / Refund</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="pay-source">Funding Source</label>
+            <select id="pay-source">
+              <option value="SBI Loan">Bank Loan</option>
+              <option value="Self">Self</option>
+              <option value="TDS Aritra">TDS Co-Owner 1</option>
+              <option value="TDS Anchal">TDS Co-Owner 2</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="pay-141">Form 141 Status (was 26QB)</label>
+            <select id="pay-141">
+              <option value="NA">NA</option>
+              <option value="Pending">Pending</option>
+              <option value="Filed">Filed</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="pay-16b">Form 132 Status (was 16B)</label>
+            <select id="pay-16b">
+              <option value="NA">NA</option>
+              <option value="Pending">Pending</option>
+              <option value="Downloaded">Downloaded</option>
+              <option value="Shared with Builder">Shared with Builder</option>
+            </select>
+          </div>
+          <div class="form-field full">
+            <label for="pay-receipt-url">Drive Receipt PDF Link (optional)</label>
+            <input type="url" id="pay-receipt-url" placeholder="https://drive.google.com/file/d/.../view">
+          </div>
+          <div class="form-field">
+            <label for="pay-challan-url">Drive Challan PDF Link (optional)</label>
+            <input type="url" id="pay-challan-url" placeholder="https://drive.google.com/file/d/.../view">
+          </div>
+          <div class="form-field">
+            <label for="pay-statement-url">Drive Form 141 Statement Link (optional)</label>
+            <input type="url" id="pay-statement-url" placeholder="https://drive.google.com/file/d/.../view">
+          </div>
+          <div class="form-field full">
+            <label for="pay-notes">Notes</label>
+            <textarea id="pay-notes" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="form-preview" id="pay-modal-preview"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger" id="btn-delete-payment" style="margin-right:auto;display:none;">Delete Entry</button>
+        <button type="button" class="btn" data-close-modal="modal-payment">Cancel</button>
+        <button type="submit" class="btn btn-primary" value="save">Save Payment</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-confirm-reset" aria-labelledby="modal-reset-title" closedby="any" style="max-width:460px;">
+    <form method="dialog">
+      <div class="modal-header">
+        <h1 id="modal-reset-title">Reload Encrypted Cloud Baseline?</h1>
+      </div>
+      <div class="modal-body">
+        <p style="color:var(--text-secondary);font-size:0.9rem;">This discards any uncommitted local edits and reloads the latest encrypted <code>data/utpalaa.json</code> from the server.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+        <button type="submit" value="reset" class="btn btn-danger">Reload Encrypted Data</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

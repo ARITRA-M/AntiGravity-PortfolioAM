@@ -30,10 +30,16 @@ async function testServerHardening() {
       assert.strictEqual(r.status, 401, `${p} must require auth`);
     }
 
-    // 2. Repo internals must NOT be served
-    for (const p of ['/server.js', '/package.json', '/wrangler.json', '/_worker.js', '/scripts/git-sync.js', '/.git/config', '/cloudflare-worker/worker.js']) {
+    // 2. Repo internals and .local files must NOT be served
+    for (const p of ['/server.js', '/package.json', '/wrangler.json', '/_worker.js', '/scripts/git-sync.js', '/.git/config', '/cloudflare-worker/worker.js', '/.local/utpalaa-seed.json']) {
       const r = await fetch(baseUrl + p);
       assert.strictEqual(r.status, 404, `internal file ${p} must not be served`);
+    }
+
+    // 2b. Unauthenticated /api/utpalaa-seed and /data/utpalaa.json must be rejected
+    for (const p of ['/api/utpalaa-seed', '/data/utpalaa.json']) {
+      const r = await fetch(baseUrl + p);
+      assert.strictEqual(r.status, 401, `${p} must require auth`);
     }
 
     // 3. Public frontend files still served with security headers
@@ -41,6 +47,10 @@ async function testServerHardening() {
     assert.strictEqual(html.status, 200, '/index.html should be served');
     assert.strictEqual(html.headers.get('x-content-type-options'), 'nosniff');
     assert.strictEqual(html.headers.get('x-frame-options'), 'DENY');
+    const utpHtml = await fetch(baseUrl + '/utpalaa.html');
+    assert.strictEqual(utpHtml.status, 200, '/utpalaa.html should be served');
+    const utpText = await utpHtml.text();
+    assert.ok(utpText.includes('class="app-shell app-container" style="display:none;"'), '/utpalaa.html shell must default hidden before auth');
     const spa = await fetch(baseUrl + '/dashboard');
     assert.strictEqual(spa.status, 200, 'extensionless SPA route should return index.html');
     assert.ok((await spa.text()).includes('Portfolio Analytics'));
@@ -64,13 +74,18 @@ async function testServerHardening() {
     });
     assert.strictEqual(badScheme.status, 400, 'invalid scheme code must return 400');
 
-    // 5. Plaintext commit payload rejected with 400
-    const badCommit = await fetch(baseUrl + '/api/commit-data', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({ portfolio_summary: { total_net_worth_lakhs: 10 } }),
-    });
-    assert.strictEqual(badCommit.status, 400, 'plaintext commit payload must be rejected');
+    // 5. Plaintext commit payload rejected with 400 (including utpalaa)
+    for (const body of [
+      { portfolio_summary: { total_net_worth_lakhs: 10 } },
+      { utpalaa: { property: { flatName: 'PLAINTEXT' } } },
+    ]) {
+      const badCommit = await fetch(baseUrl + '/api/commit-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify(body),
+      });
+      assert.strictEqual(badCommit.status, 400, 'plaintext commit payload must be rejected');
+    }
 
     // 6. Rate limiting after repeated failed logins
     for (let i = 0; i < 10; i++) {
@@ -104,6 +119,10 @@ function testGitSyncRejectsPlaintext() {
     );
     assert.throws(
       () => commitAndPush(tmpDir, { ledger_transactions: [{ id: '1', amount: 100 }] }),
+      /Refusing to write unencrypted payload/
+    );
+    assert.throws(
+      () => commitAndPush(tmpDir, { utpalaa: { property: { flatName: 'secret' } } }),
       /Refusing to write unencrypted payload/
     );
     console.log('  ✓ git-sync.js rejects unencrypted payloads');
@@ -163,7 +182,20 @@ async function testWorkerHardening() {
     );
     assert.strictEqual(rPlaintext.status, 400, `${relPath} must reject unencrypted payloads`);
 
-    // 4. Rejects disallowed path keys (no valid keys left)
+    // 3b. Rejects unencrypted utpalaa payload even with valid secret
+    const rPlainUtp = await worker.fetch(
+      new Request('https://worker.example/api/commit-data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://aritra-m.github.io',
+          'X-Sync-Secret': validEnv.SYNC_SECRET,
+        },
+        body: JSON.stringify({ utpalaa: { property: { flatName: 'secret' } } }),
+      }),
+      validEnv
+    );
+    assert.strictEqual(rPlainUtp.status, 400, `${relPath} must reject unencrypted utpalaa payloads`);
     const rBadKey = await worker.fetch(
       new Request('https://worker.example/api/commit-data', {
         method: 'POST',
@@ -244,10 +276,18 @@ function testNoLeakedFilesOrPassword() {
   const auth = fs.readFileSync(path.join(root, 'auth.js'), 'utf8');
   assert.ok(auth.includes('&lt;') && auth.includes('&gt;') && auth.includes('&amp;'), 'auth.js escapeAuthHtml must escape HTML entities');
 
-  // Verify static.yml does not upload entire repo
+  // Verify static.yml does not upload entire repo and includes utpalaa assets
   const staticYml = fs.readFileSync(path.join(root, '.github', 'workflows', 'static.yml'), 'utf8');
   assert.ok(staticYml.includes("path: '_site'"), 'static.yml must deploy staged _site directory');
+  assert.ok(staticYml.includes('utpalaa.html') && staticYml.includes('css'), 'static.yml must stage utpalaa.html and css directory');
   assert.ok(staticYml.includes('__encrypted'), 'static.yml must verify data encryption before deploy');
+
+  // Verify no plaintext sensitive flat/Drive/challan identifiers exist in public source files
+  const sensitiveRe = /UTP020503|1z8ixPjqutWwjMf|1qTHevXGlDHMJEO|WBRERA\/P\/KOL\/2025\/002427|Nonadanga|Chowbhagha|BSA5765620|BSA6263530|BSA6297664|BTA2858273|100013118|20005078/;
+  for (const rel of ['index.html', 'utpalaa.html', 'js/utpalaa-data.js', 'js/utpalaa-dashboard.js', 'app.js', 'server.js']) {
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.strictEqual(sensitiveRe.test(content), false, `${rel} must not contain plaintext personal/flat/Drive identifiers`);
+  }
 
   // Verify package.json is private
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));

@@ -36,8 +36,8 @@ jobs:
       - name: Stage public static assets
         run: |
           rm -rf _site && mkdir -p _site
-          cp index.html style.css app.js auth.js sw.js manifest.json _site/
-          cp -r js vendor icons data _site/
+          cp index.html utpalaa.html style.css app.js auth.js sw.js manifest.json _site/
+          cp -r js css vendor icons data _site/
       - name: Verify data files are encrypted and no secrets/dumps leaked
         run: |
           node -e '

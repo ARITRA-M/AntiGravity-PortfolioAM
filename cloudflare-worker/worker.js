@@ -21,7 +21,7 @@ const ALLOWED_HOSTS = new Set([
 
 const ALLOWED_SAVE_KEYS = new Set([
   'portfolio_summary', 'breakup_summary', 'latest_equity', 'latest_mf', 'historical_holdings',
-  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base',
+  'ledger_transactions', 'ledger_balances', 'ledger_frozen_base', 'utpalaa',
 ]);
 
 const ALLOWED_MODELS = new Set([

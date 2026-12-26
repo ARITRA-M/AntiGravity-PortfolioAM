@@ -784,6 +784,9 @@ function addBalance(entry) {
     interest: Number(entry.interest) || 0,
     note: entry.note || '',
   };
+  if (entry.disbursement != null) b.disbursement = Number(entry.disbursement) || 0;
+  if (entry.bankDisbursement != null) b.bankDisbursement = Number(entry.bankDisbursement) || 0;
+  if (entry.linkedPropId) b.linkedPropId = entry.linkedPropId;
   balances.push(b);
   saveLedger(); markLedgerDirty();
   return b;
@@ -956,8 +959,10 @@ function closeMonth(dateStr) {
     }
     const bal = latestBalanceFor(comp, D);
     const value = bal ? bal.value / L : prevVal('net_worth', meta.key); // carry forward if no new entry
-    const rawContrib = bal && bal.date > prevDate ? (bal.contribution || 0) : 0;
-    const newInv = (comp === 'LOAN-HOME' ? Math.max(0, rawContrib) : rawContrib) / L;
+    const rawContrib = balances
+      .filter(b => b.component === comp && b.date > prevDate && b.date <= D)
+      .reduce((s, b) => s + (comp === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0)), 0);
+    const newInv = rawContrib / L;
     ctx.opaque[comp] = { value, prevValue: prevVal('net_worth', meta.key), newInv };
   });
   const periodLoanInterest = balances

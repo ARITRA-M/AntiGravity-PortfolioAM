@@ -172,13 +172,14 @@ app.get('/vendor/read-excel-file.min.js', (_req, res) => {
 
 const PUBLIC_ROOT_FILES = new Set([
   '/index.html',
+  '/utpalaa.html',
   '/style.css',
   '/app.js',
   '/auth.js',
   '/sw.js',
   '/manifest.json',
 ]);
-const PUBLIC_DIRS = ['js', 'vendor', 'icons'];
+const PUBLIC_DIRS = ['js', 'css', 'vendor', 'icons'];
 
 for (const dir of PUBLIC_DIRS) {
   app.use(`/${dir}`, express.static(path.join(__dirname, dir), { dotfiles: 'ignore' }));
@@ -191,6 +192,17 @@ app.use((req, res, next) => {
 });
 
 app.use('/api', requireAuth);
+
+// Local-only bootstrap for initial Utpalaa seed before data/utpalaa.json has been
+// encrypted and committed via the dashboard. Gated behind requireAuth above and
+// reads strictly from the gitignored .local directory.
+app.get('/api/utpalaa-seed', (_req, res) => {
+  const seedPath = path.join(__dirname, '.local', 'utpalaa-seed.json');
+  if (!fs.existsSync(seedPath)) {
+    return res.status(404).json({ error: 'Local property seed not found' });
+  }
+  return res.type('application/json').send(fs.readFileSync(seedPath, 'utf8'));
+});
 
 // ── Live Price Proxy Endpoints ──────────────────────────────────────────────
 
@@ -664,7 +676,11 @@ app.post('/api/commit-data', (req, res) => {
     const errMsg = (e && (e.stderr ? e.stderr.toString() : (e.stdout ? e.stdout.toString() : e.message))) || 'Unknown error';
     console.error('Commit failed:', errMsg);
     const statusCode = e && e.statusCode ? e.statusCode : 500;
-    res.status(statusCode).json({ error: 'Commit failed: ' + errMsg });
+    res.status(statusCode).json({
+      error: 'Commit failed: ' + errMsg,
+      networkTimeout: !!(e && e.networkTimeout),
+      savedLocally: !!(e && e.savedLocally),
+    });
   }
 });
 
