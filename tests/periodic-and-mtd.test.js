@@ -222,6 +222,7 @@ test('buildHeatmapData defaults to Market Return %, supports NW Change % toggle,
     extractFn(ledgerJs, 'localDateStr') + '\n' +
     extractFn(appJs, '_fmtSignedLakhs') + '\n' +
     extractFn(appJs, '_getMonthlySeriesWithLiveOverlay') + '\n' +
+    extractFn(appJs, '_snapshotPeriodYM') + '\n' +
     extractFn(appJs, 'buildHeatmapData') + '\n' +
     `var _heatmapMetric = 'mkt';
      var heatmapMonthData = [];
@@ -235,16 +236,87 @@ test('buildHeatmapData defaults to Market Return %, supports NW Change % toggle,
   );
 
   sb.buildHeatmapData();
-  const dec = sb.heatmapMonthData[2];
-  assert.strictEqual(dec.isLive, false, 'Past month must not be marked Live');
-  assert(!dec.label.includes('Live'), 'Past month label must not say Live');
-  assert(Math.abs(dec.mktRetPct - ((18.42 - 2.43) / 371.52) * 100) < 0.01, 'Market Return % should be ~4.30%');
-  assert(Math.abs(dec.nwChangePct - (18.42 / 371.52) * 100) < 0.01, 'NW Change % should be ~4.96%');
-  assert.strictEqual(dec.change, dec.mktRetPct, 'Default metric should be Market Return %');
+  const decSnap = sb.heatmapMonthData[2];
+  assert.strictEqual(decSnap.isLive, false, 'Past month must not be marked Live');
+  assert(!decSnap.label.includes('Live'), 'Past month label must not say Live');
+  // 2026-11-01 → 2026-12-01 spans November 2026, so its midpoint label is Nov 2026
+  assert.strictEqual(decSnap.label, 'Nov 2026', 'Month-open snapshot 2026-11-01→2026-12-01 should label Nov 2026');
+  assert.strictEqual(decSnap.snapshotDate, '2026-12-01');
+  assert(Math.abs(decSnap.mktRetPct - ((18.42 - 2.43) / 371.52) * 100) < 0.01, 'Market Return % should be ~4.30%');
+  assert(Math.abs(decSnap.nwChangePct - (18.42 / 371.52) * 100) < 0.01, 'NW Change % should be ~4.96%');
+  assert.strictEqual(decSnap.change, decSnap.mktRetPct, 'Default metric should be Market Return %');
 
   sb._heatmapMetric = 'nw';
   sb.buildHeatmapData();
   assert.strictEqual(sb.heatmapMonthData[2].change, sb.heatmapMonthData[2].nwChangePct, 'NW metric should match nwChangePct');
+});
+
+test('rebuildBreakupFromLedger buckets transactions into (prevDate, dates[i]] for month-open snapshots', () => {
+  const sb = makeSandbox({
+    isGoldHolding: (h) => String(h.instrument || '').startsWith('SGB') || h.instrument === 'GOLDBEES',
+    buildPortfolioSummary: (b) => b,
+    latestEquity: [{ instrument: 'GOLDBEES' }],
+    latestMf: [],
+  });
+  vm.runInContext(
+    ledgerJs + '\n' +
+    `frozenBase = { baseDate: '2026-12-01', eraStart: '2026-05-01', equity: [{ instrument: 'GOLDBEES' }], mf: [] };
+     transactions = [
+       { id: 't1', date: '2026-10-05', assetClass: 'stock', instrument: 'GOLDBEES', type: 'buy', qty: 427, price: 121, amount: 51676, folded: true },
+       { id: 't2', date: '2026-12-07', assetClass: 'stock', instrument: 'GOLDBEES', type: 'buy', qty: 438, price: 102.8, amount: 45049, folded: false }
+     ];
+     balances = [];`,
+    sb
+  );
+  const mk = (vals) => ({ label: '', values: vals.slice() });
+  sb.breakupSummary = {
+    dates: ['2026-05-01', '2026-10-01', '2026-11-01', '2026-12-01'],
+    net_worth: {
+      'Stocks (Equity)': { label: 'Stocks', values: [65, 66, 66, 73] },
+      'Mutual Funds (Equity)': { label: 'Mutual Funds', values: [175, 177, 172, 179] },
+      'Gold (Gold)': { label: 'Gold', values: [5.19, 5.67, 5.76, 5.78] },
+      'NPS E (Equity)': { label: 'NPS E', values: [12, 12, 12, 13] },
+      'NPS C (Debt)': { label: 'NPS C', values: [2, 2, 2, 2] },
+      'NPS G (Debt)': { label: 'NPS G', values: [3, 3, 3, 3] },
+      'PF (Debt)': { label: 'PF', values: [48, 50, 51, 51] },
+      'PPF (Debt)': { label: 'PPF', values: [35, 35, 35, 35] },
+      'Bonds (Debt)': { label: 'Bonds', values: [0.31, 0.31, 0.31, 0.31] },
+      'Cash (Liquid)': { label: 'Cash', values: [0, 0, 0, 0] },
+      'Crypto (Alternate)': { label: 'Crypto', values: [0, 0, 0, 0] },
+      'Real Estate (Property)': { label: 'Real Estate', values: [36.48, 130.64, 130.64, 130.64] },
+      'Home Loan (Liability)': { label: 'Home Loan', values: [-25.74, -106.90, -106.90, -106.90] },
+      'Total': { label: 'Total', values: [356.24, 374.72, 370.81, 384.83] },
+    },
+    new_investment: {
+      'Stocks (Equity)': { label: 'Stocks', values: [0, 0, 0, 0] },
+      'Mutual Funds (Equity)': { label: 'Mutual Funds', values: [0, 0, 0, 0] },
+      'Gold (Gold)': { label: 'Gold', values: [0, 0, 0, 0] },
+      'NPS E (Equity)': { label: 'NPS E', values: [0, 0, 0, 0] },
+      'NPS C (Debt)': { label: 'NPS C', values: [0, 0, 0, 0] },
+      'NPS G (Debt)': { label: 'NPS G', values: [0, 0, 0, 0] },
+      'PF (Debt)': { label: 'PF', values: [0, 0, 0, 0] },
+      'PPF (Debt)': { label: 'PPF', values: [0, 0, 0, 0] },
+      'Bonds (Debt)': { label: 'Bonds', values: [0, 0, 0, 0] },
+      'Cash (Liquid)': { label: 'Cash', values: [0, 0, 0, 0] },
+      'Crypto (Alternate)': { label: 'Crypto', values: [0, 0, 0, 0] },
+      'Real Estate (Property)': { label: 'Real Estate', values: [0, 0, 0, 0] },
+      'Home Loan (Liability)': { label: 'Home Loan', values: [0, 0, 0, 0] },
+      'Total Investment': { label: 'Total Investment', values: [0, 0, 0, 0] },
+    },
+    contribution: {},
+    net_change: { 'Total Change': mk([0, 0, 0, 0]) },
+    returns: { 'Total Growth': mk([0, 0, 0, 0]), 'Gold (Gold)': { label: 'Gold', values: [0, 0, 0, 0] } },
+    net_cashflows: { 'Total Change': mk([0, 0, 0, 0]) },
+    pct_returns: { 'Total Return %': mk([0, 0, 0, 0]) },
+    xirr: { 'Average': mk([0, 0, 0, 0]) },
+  };
+  sb.rebuildBreakupFromLedger();
+  const gInv = sb.breakupSummary.new_investment['Gold (Gold)'].values;
+  // 2026-10-05 belongs in 2026-11-01 (index 2), NOT 2026-10-01 (index 1)
+  assert.strictEqual(gInv[1], 0, 'Oct 5 buy must NOT enter Oct 1 snapshot');
+  assert.strictEqual(Number(gInv[2].toFixed(4)), 0.5168, 'Oct 5 buy must enter Nov 1 snapshot');
+  // 2026-12-07 is after 2026-12-01, so it must stay unbucketed (live period), NOT in Dec 1 (index 3)
+  assert.strictEqual(gInv[3], 0, 'Dec 7 buy must NOT enter Dec 1 snapshot');
 });
 
 test('MAT (12M) bucket spans exactly 12 months even with 1st-of-month date format', () => {

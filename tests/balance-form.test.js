@@ -322,6 +322,7 @@ test('Home Loan Prepay mode reduces loan cleanly with 0 interest and keeps sched
 
 test('PPF withdrawal editing uses pre-override opening snapshot instead of double-counting itself', () => {
   const { sandbox, els, submit, getBalances } = createHarness();
+  sandbox.breakupSummary.dates[2] = '2026-12-31';
   els['bal-component'].value = 'PPF';
   els['bal-date'].value = '2026-12-21';
   sandbox.onBalComponentChange();
@@ -344,6 +345,7 @@ test('PPF withdrawal editing uses pre-override opening snapshot instead of doubl
 
 test('PPF withdrawal of 12.7L + Home Loan prepayment of 12.7L produces zero phantom loss', () => {
   const { sandbox, els, submit } = createHarness();
+  sandbox.breakupSummary.dates[2] = '2026-12-31';
   // PPF withdrawal
   els['bal-component'].value = 'PPF';
   els['bal-date'].value = '2026-12-21';

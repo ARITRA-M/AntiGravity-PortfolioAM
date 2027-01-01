@@ -3798,17 +3798,17 @@ function _getCurrentMonthLiveOverlay() {
   const closeNW = portfolioSummary.total_net_worth_lakhs;
   const prevNW = n >= 2 ? (breakupSummary.net_worth['Total']?.values[n - 2] ?? closeNW) : closeNW;
 
-  const lastWinEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(lastDate) : '';
+  const lastColDate = lastDate;
   let unbucketedRupees = 0;
   let unbucketedLoanInt = 0;
-  if (lastWinEnd) {
+  if (lastColDate) {
     (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
-      if (t.date > lastWinEnd && t.date <= todayStr) {
+      if (t.date > lastColDate && t.date <= todayStr) {
         unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
       }
     });
     (typeof balances !== 'undefined' ? balances : []).forEach(b => {
-      if (b.date > lastWinEnd && b.date <= todayStr) {
+      if (b.date > lastColDate && b.date <= todayStr) {
         unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
         if (b.component === 'LOAN-HOME') unbucketedLoanInt += Math.max(0, b.interest || 0);
       }
@@ -4218,14 +4218,11 @@ function _getDynamicHomeLoanSchedule() {
     
     let histInt = typeof getHistoricalLoanHomeInterest === 'function' ? getHistoricalLoanHomeInterest(d.substring(0,7)) : 0;
     let ledgerSum = 0;
-    const winEndD = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(d) : d;
-    if (winEndD > '2026-07-31' && typeof balances !== 'undefined' && balances) {
-      const prevWinEndD = i > 0
-        ? ((typeof _endOfMonthStr === 'function') ? _endOfMonthStr(dates[i - 1]) : dates[i - 1])
-        : '2026-07-31';
-      const startD = prevWinEndD < '2026-07-31' ? '2026-07-31' : prevWinEndD;
+    if (d > '2026-07-31' && typeof balances !== 'undefined' && balances) {
+      const prevD = i > 0 ? dates[i - 1] : '2026-07-31';
+      const startD = prevD < '2026-07-31' ? '2026-07-31' : prevD;
       ledgerSum = balances
-        .filter(b => b.component === 'LOAN-HOME' && b.date > startD && b.date <= winEndD)
+        .filter(b => b.component === 'LOAN-HOME' && b.date > startD && b.date <= d)
         .reduce((s, b) => s + (b.interest || 0), 0) / 100000;
     }
     const currentMonthInterest = histInt + ledgerSum;
@@ -4250,13 +4247,12 @@ function _getDynamicHomeLoanSchedule() {
   
   const lastIdx = dates.length - 1;
   const lastD = dates[lastIdx];
-  const lastDMonthEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(lastD) : lastD;
   const baseRepaymentSelf = Math.max(0, cumPrincipalRepaid);
   
   let pendingLoanRepaid = 0, pendingInterest = 0;
   if (typeof balances !== 'undefined' && balances) {
     balances.forEach(b => {
-      if (b.date > lastDMonthEnd && b.component === 'LOAN-HOME') {
+      if (b.date > lastD && b.component === 'LOAN-HOME') {
         // Sanitize: any negative contribution was an attempted loan balance update, not negative repayment
         const contrib = Math.max(0, b.contribution || 0);
         pendingLoanRepaid += contrib / 100000;
@@ -4278,7 +4274,7 @@ function _getDynamicHomeLoanSchedule() {
   let ledgerSumLive = 0;
   if (typeof balances !== 'undefined' && balances) {
     ledgerSumLive = balances
-      .filter(b => b.component === 'LOAN-HOME' && b.date > lastDMonthEnd)
+      .filter(b => b.component === 'LOAN-HOME' && b.date > lastD)
       .reduce((s, b) => s + (b.interest || 0), 0) / 100000;
   }
   
@@ -7107,6 +7103,20 @@ function switchHeatmapMetric(mode, btn) {
 
 // ── Periodic Performance ────────────────────────────────────────────────────
 
+// Label a snapshot window (openDate → closeDate] by the calendar month most
+// of its days actually belong to. For month-open snapshots (e.g. 2026-11-01 →
+// 2026-12-01), the midpoint is 2026-11-16 → "2026-11" (Nov 2026), preventing
+// November's return from being mislabeled as December.
+function _snapshotPeriodYM(openDate, closeDate) {
+  if (!closeDate) return '';
+  if (!openDate || openDate === closeDate) return closeDate.slice(0, 7);
+  const t0 = new Date(openDate).getTime();
+  const t1 = new Date(closeDate).getTime();
+  if (isNaN(t0) || isNaN(t1) || t1 <= t0) return closeDate.slice(0, 7);
+  const mid = new Date((t0 + t1) / 2);
+  return `${mid.getFullYear()}-${String(mid.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function _buildPeriodBuckets(gran) {
   const dates   = breakupSummary.dates;                              // YYYY-MM-DD
   const nwVals  = breakupSummary.net_worth["Total"].values;
@@ -7199,7 +7209,7 @@ function _buildPeriodBuckets(gran) {
 
     buckets.push({
       label:    key,
-      shortLbl: key,
+      shortLbl: gran === 'M' && bi > 0 ? _snapshotPeriodYM(dates[openIdx], dates[closeIdx]) : key,
       openDate: dates[openIdx],
       closeDate: dates[closeIdx],
       openNW, closeNW, deltaNW,
@@ -7227,17 +7237,16 @@ function _patchCurrentBucketFromLedger(buckets, gran, bucketOf) {
 
   const dates = breakupSummary.dates;
   const lastColDate = dates.length ? dates[dates.length - 1] : '';
-  const lastWinEnd = lastColDate ? (typeof _endOfMonthStr === 'function' ? _endOfMonthStr(lastColDate) : '') : '';
 
   let unbucketedRupees = 0;
-  if (lastWinEnd) {
+  if (lastColDate) {
     (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
-      if (t.date > lastWinEnd && t.date <= todayStr) {
+      if (t.date > lastColDate && t.date <= todayStr) {
         unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
       }
     });
     (typeof balances !== 'undefined' ? balances : []).forEach(b => {
-      if (b.date > lastWinEnd && b.date <= todayStr) {
+      if (b.date > lastColDate && b.date <= todayStr) {
         unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
       }
     });
@@ -7249,6 +7258,7 @@ function _patchCurrentBucketFromLedger(buckets, gran, bucketOf) {
 
   last.closeNW = closeNW;
   last.closeDate = todayStr;
+  if (gran === 'M' && last.openDate) last.shortLbl = _snapshotPeriodYM(last.openDate, todayStr);
   last.deltaNW = closeNW - last.openNW;
   last.newInv = newInv;
   last.mktRet = last.deltaNW - newInv;
@@ -7642,7 +7652,12 @@ function buildHeatmapData() {
     const nwChangePct = (i > 0 && openNW > 0) ? (deltaNW / openNW) * 100 : 0;
     const mktRetPct = (i > 0 && openNW > 0) ? (mktRet / openNW) * 100 : 0;
     const isLive = (i === liveLastIdx);
-    const displayLabel = formatDateString(dates[i]) + (isLive ? '*' : '');
+    const openDate = i > 0 ? dates[i - 1] : dates[0];
+    const closeDate = isLive ? localDateStr() : dates[i];
+    const ym = (i > 0 && typeof _snapshotPeriodYM === 'function')
+      ? _snapshotPeriodYM(openDate, closeDate)
+      : dates[i].slice(0, 7);
+    const displayLabel = formatDateString(ym + '-01') + (isLive ? '*' : '');
     heatmapMonthData.push({
       label: displayLabel,
       change: _heatmapMetric === 'nw' ? nwChangePct : mktRetPct,
@@ -7652,10 +7667,13 @@ function buildHeatmapData() {
       mktRet,
       newInv,
       openNW,
+      openDate,
+      closeDate,
       value: closeNW,
       isLive,
       index: i,
-      date: dates[i]
+      date: ym + '-01',
+      snapshotDate: dates[i]
     });
   }
 }
@@ -8063,7 +8081,7 @@ function renderMonthlyHeatmap() {
         const selectedClass = isSelected ? 'selected' : '';
         const baseLabel = formatDateString(m.date);
         const [monthTxt, yearTxt] = baseLabel.split(' ');
-        const tip = `${m.label}${m.isLive ? ' (Live)' : ''} — Market Return: ${m.mktRetPct >= 0 ? '+' : ''}${m.mktRetPct.toFixed(2)}% (${_fmtSignedLakhs(m.mktRet)}) | NW Change: ${m.nwChangePct >= 0 ? '+' : ''}${m.nwChangePct.toFixed(2)}% (${_fmtSignedLakhs(m.deltaNW)}) | New Inv: ${_fmtSignedLakhs(m.newInv)} — Click to select range`;
+        const tip = `${m.label}${m.isLive ? ' (Live)' : ''} (${m.openDate} → ${m.closeDate}) — Market Return: ${m.mktRetPct >= 0 ? '+' : ''}${m.mktRetPct.toFixed(2)}% (${_fmtSignedLakhs(m.mktRet)}) | NW Change: ${m.nwChangePct >= 0 ? '+' : ''}${m.nwChangePct.toFixed(2)}% (${_fmtSignedLakhs(m.deltaNW)}) | New Inv: ${_fmtSignedLakhs(m.newInv)} — Click to select range`;
         return `
           <div class="heatmap-cell ${selectedClass}" style="background: ${color}"
                onclick="selectHeatmapRange(${m.index})"

@@ -164,7 +164,9 @@ test('Loan interest is excluded from New Investment in historical and live ledge
   assert.strictEqual(sandbox.getHistoricalLoanHomeNewInv('2026-07-01'), 2.10);
 
   // Full breakupSummary rebuild excludes LOAN-HOME interest from Total Investment
-  const dates = ['2026-05-01', '2026-06-01', '2026-07-01', '2026-08-02', '2026-12-01'];
+  // Snapshot-date bucketing: 2026-08-05 and 2026-08-31 fall AFTER 2026-08-02, so they
+  // enter the 2026-09-01 snapshot (not 2026-08-02).
+  const dates = ['2026-05-01', '2026-06-01', '2026-07-01', '2026-08-31', '2026-12-01'];
   const mkSeries = (label, vals) => ({ label, values: vals.slice() });
   vm.runInContext(`
     frozenBase = { baseDate: '2026-05-01', eraStart: '2026-05-01', equity: [], mf: [] };
@@ -260,6 +262,7 @@ test('Growth & Benchmark live overlay matches Periodic Performance CM* values', 
   `, sandbox);
 
   const fnMatch = appJs.match(/function _getCurrentMonthLiveOverlay\(\) \{[\s\S]*?\n\}/);
+  const ymMatch = appJs.match(/function _snapshotPeriodYM\([\s\S]*?\n\}/);
   const patchMatch = appJs.match(/function _patchCurrentBucketFromLedger[\s\S]*?\n\}/);
   const buildMatch = appJs.match(/function _buildPeriodBuckets[\s\S]*?\n\}/);
   const helperMatch = appJs.match(/function _computeLiveNetWorthComponents\(\) \{[\s\S]*?\n\}/);
@@ -268,6 +271,7 @@ test('Growth & Benchmark live overlay matches Periodic Performance CM* values', 
   sandbox._liveOpaqueLakhs = () => 0;
   sandbox.isGoldHolding = () => false;
   vm.runInContext(helperMatch[0], sandbox);
+  vm.runInContext(ymMatch[0], sandbox);
   vm.runInContext(fnMatch[0], sandbox);
   vm.runInContext(patchMatch[0], sandbox);
   vm.runInContext(buildMatch[0], sandbox);

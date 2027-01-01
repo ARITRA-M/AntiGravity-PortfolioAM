@@ -1230,13 +1230,12 @@ function getLoanInterestForCol(colIdx, datesArr) {
   if (colIdx < 0 || colIdx >= ds.length) return 0;
   const d = ds[colIdx];
   if (d <= '2026-07-31') return getHistoricalLoanHomeInterest(d);
-  const winEnd = ds.map(_endOfMonthStr);
   const eraStart = (typeof _ledgerEraStart === 'function') ? _ledgerEraStart() : LEDGER_ERA_START_DEFAULT;
   const firstLedgerIdx = ds.findIndex(dt => dt > eraStart);
   const colFor = (date) => {
-    if (date > winEnd[ds.length - 1]) return -1;
+    if (date > ds[ds.length - 1]) return -1;
     for (let k = Math.max(0, firstLedgerIdx); k < ds.length; k++) {
-      if (date <= winEnd[k]) return k;
+      if (date <= ds[k]) return k;
     }
     return -1;
   };
@@ -1317,7 +1316,6 @@ function rebuildBreakupFromLedger() {
   const firstLedgerIdx = dates.findIndex(d => d > eraStart);
   if (firstLedgerIdx < 0) return false; // no ledger-era columns yet
   const L = 1e5;
-  const winEnd = dates.map(_endOfMonthStr);
   const nw = breakupSummary.net_worth;
   const isTotal = label =>
     /^(Total|Total Investment|Total Growth|Total Change|Average|Total Return %)$/.test(label);
@@ -1330,16 +1328,16 @@ function rebuildBreakupFromLedger() {
   const isGoldTxn = t => t.assetClass === 'stock' &&
     (goldNames.has(t.instrument) || isGoldHolding({ instrument: t.instrument }));
 
-  // Bucket a ledger item into its column: item ∈ column i iff
-  // winEnd[i-1] < date ≤ winEnd[i]. A pre-era date (backfill the immutable
-  // Excel columns can't absorb) folds into the FIRST ledger column so its
-  // cashflow still enters every series; the Transaction Log keeps the true
-  // date. Dates after the last column's month (the live, un-closed month)
-  // return -1 — they show via the live KPI path and enter at the next close.
+  // Bucket a ledger item into the exact snapshot window it entered:
+  // item ∈ column i iff dates[i-1] < date ≤ dates[i]. Using end-of-month
+  // instead of the actual snapshot date dates[i] shifted mid-month trades
+  // and balance updates into YYYY-MM-01 columns taken BEFORE the trade
+  // happened (causing phantom swings such as Gold -16% / +17% / -19%).
+  // Dates strictly after dates[last] are unbucketed / live until the next close.
   const colFor = (date) => {
-    if (date > winEnd[dates.length - 1]) return -1;
+    if (date > dates[dates.length - 1]) return -1;
     for (let i = firstLedgerIdx; i < dates.length; i++) {
-      if (date <= winEnd[i]) return i;
+      if (date <= dates[i]) return i;
     }
     return -1;
   };
@@ -1414,7 +1412,7 @@ function rebuildBreakupFromLedger() {
         snaps[key] = nw[key].values[i];
         snapsChanged = true;
       }
-      const latest = latestBalanceFor(comp, winEnd[i]);
+      const latest = latestBalanceFor(comp, dates[i]);
       let value;
       if (latest) {
         value = latest.value / L;
