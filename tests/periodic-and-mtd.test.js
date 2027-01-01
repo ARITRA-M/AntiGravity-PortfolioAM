@@ -1,0 +1,287 @@
+// Regression tests for Periodic Performance, Heatmap, Portfolio Changes summary,
+// single-month Top Stock Movers, MAT 12M windowing, MF previous-NAV resolution,
+// and Overview Daily/MTD consistency on the 1st trading day of a month.
+// Run: node tests/periodic-and-mtd.test.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const appJs = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const ledgerJs = fs.readFileSync(path.join(__dirname, '..', 'js', 'ledger.js'), 'utf8');
+const apiJs = fs.readFileSync(path.join(__dirname, '..', 'js', 'api.js'), 'utf8');
+const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+
+function extractFn(src, name) {
+  const start = src.indexOf(`function ${name}(`);
+  if (start === -1) throw new Error(`Could not find function ${name}`);
+  const braceStart = src.indexOf('{', start);
+  let depth = 0;
+  for (let i = braceStart; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`Unclosed function ${name}`);
+}
+
+function makeSandbox(extra = {}) {
+  const els = {};
+  const ls = {};
+  const sandbox = {
+    console,
+    Math, Date, Number, String, Array, Object, Set, Map, JSON, RegExp, isNaN, isFinite, parseFloat,
+    localStorage: {
+      getItem: (k) => ls[k] ?? null,
+      setItem: (k, v) => { ls[k] = String(v); },
+      removeItem: (k) => { delete ls[k]; },
+    },
+    document: {
+      getElementById: (id) => els[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    _els: els,
+    _ls: ls,
+    formatLakhs: (v) => '₹' + parseFloat(v).toFixed(2) + ' L',
+    formatDateString: (d) => {
+      const dt = new Date(d);
+      return isNaN(dt) ? String(d) : dt.toLocaleDateString('en-US', { year: 'numeric', month: 'short' });
+    },
+    escapeHtml: (v) => String(v ?? ''),
+    escapeAttr: (v) => String(v ?? ''),
+    isGoldHolding: () => false,
+    syncAllSegThumbs: () => {},
+    ...extra,
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  return sandbox;
+}
+
+let passed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✓', name); }
+  catch (e) { console.error('  ✗', name, '\n   ', e.stack || e.message); process.exitCode = 1; }
+}
+
+test('resolveMfPreviousNav uses real price snapshot store and never falls back to basePrice or avg_nav', () => {
+  const sb = makeSandbox();
+  vm.runInContext(
+    extractFn(apiJs, 'loadAllPriceSnapshots') + '\n' +
+    extractFn(apiJs, 'loadPriceSnapshot') + '\n' +
+    extractFn(apiJs, 'istDateString') + '\n' +
+    'const PRICE_SNAPSHOTS_KEY = "ag_portfolio_price_snapshots";\n' +
+    extractFn(appJs, '_mfNavDateToIso') + '\n' +
+    extractFn(appJs, 'resolveMfPreviousNav'),
+    sb
+  );
+
+  // Fund with NO previousNav, NO snapshot, NO cache, but populated basePrice and avg_nav -> must return null
+  const noPrev = sb.resolveMfPreviousNav({
+    scheme: 'Test Fund Direct-Growth',
+    price: 120,
+    basePrice: 110,
+    avg_nav: 80,
+    navDate: '01-01-2027',
+  });
+  assert.strictEqual(noPrev, null, 'Must not fall back to basePrice or avg_nav');
+
+  // Snapshot stored under ag_portfolio_price_snapshots with a prior navDate -> returns snap.nav
+  sb._ls['ag_portfolio_price_snapshots'] = JSON.stringify({
+    'Test Fund Direct-Growth': { nav: 118.5, prevNav: 117.2, navDate: '31-12-2026' },
+  });
+  const fromSnapDiffDate = sb.resolveMfPreviousNav({
+    scheme: 'Test Fund Direct-Growth',
+    price: 120,
+    navDate: '01-01-2027',
+  });
+  assert.strictEqual(fromSnapDiffDate, 118.5, 'Should return prior day snapshot nav when navDate advanced');
+
+  // Same navDate -> returns snap.prevNav
+  const fromSnapSameDate = sb.resolveMfPreviousNav({
+    scheme: 'Test Fund Direct-Growth',
+    price: 118.5,
+    navDate: '31-12-2026',
+  });
+  assert.strictEqual(fromSnapSameDate, 117.2, 'Should return snap.prevNav when navDate matches');
+});
+
+test('MTD calculation on 1st trading day aligns Stocks & MFs with Daily and keeps pending MFs at 0', () => {
+  const sb = makeSandbox();
+  vm.runInContext(
+    extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(apiJs, 'istDateString') + '\n' +
+    extractFn(appJs, '_mfNavDateToIso') + '\n' +
+    extractFn(appJs, '_getMtdContext') + '\n' +
+    extractFn(appJs, '_computeHoldingMtdGain') + '\n' +
+    'var calendarMtdData = null;\n',
+    sb
+  );
+
+  const monthStart = '2027-01-01';
+  const ctx = {
+    monthStartDate: new Date(2027, 0, 1),
+    monthStartStr: monthStart,
+    prevMonthEndStr: '2026-12-31',
+    calMonth: '2027-01',
+    calReady: false,
+    isFirstTradingDay: true,
+    hasLive: true,
+    baseDate: '2026-12-26',
+    baseIsMonthAligned: false,
+  };
+
+  // Stock traded on 2027-01-01 -> MTD === Daily (ltp - yesterdayClose)
+  const stockJan1 = {
+    instrument: 'INFY',
+    qty: 10,
+    ltp: 1515,
+    yesterdayClose: 1500,
+    basePrice: 1480,
+    priceAsOf: new Date('2027-01-01T10:00:00Z').getTime(), // 15:30 IST on Jan 1
+  };
+  const sRes = sb._computeHoldingMtdGain(stockJan1, 'stock', ctx);
+  assert.strictEqual(sRes.gain, 150);
+  assert.strictEqual(sRes.baseVal, 15000);
+  assert.strictEqual(sRes.pending, false);
+
+  // MF still on 31-12-2026 NAV (evening Jan 1 NAV not posted yet) -> pending, gain 0 (NOT Dec move or basePrice delta!)
+  const mfDec31 = {
+    scheme: 'Axis Small Cap Fund Direct-Growth',
+    qty: 100,
+    price: 102,
+    previousNav: 100,
+    basePrice: 95,
+    navDate: '31-12-2026',
+    prevNavDate: '30-12-2026',
+  };
+  const mPending = sb._computeHoldingMtdGain(mfDec31, 'mf', ctx);
+  assert.strictEqual(mPending.gain, 0);
+  assert.strictEqual(mPending.baseVal, 10200);
+  assert.strictEqual(mPending.pending, true);
+
+  // Once MF posts 01-01-2027 NAV -> MTD === Daily (price - previousNav)
+  sb.resolveMfPreviousNav = (f) => f.previousNav;
+  const mfJan1 = {
+    ...mfDec31,
+    price: 103.5,
+    previousNav: 102,
+    navDate: '01-01-2027',
+    prevNavDate: '31-12-2026',
+  };
+  const mLive = sb._computeHoldingMtdGain(mfJan1, 'mf', ctx);
+  assert.strictEqual(mLive.gain, 150);
+  assert.strictEqual(mLive.baseVal, 10200);
+  assert.strictEqual(mLive.pending, false);
+});
+
+test('renderMonthlySummary matches Periodic Performance LM for single-month selection (Dec 2026)', () => {
+  const sb = makeSandbox();
+  sb._els['monthly-summary-cards'] = { innerHTML: '' };
+  vm.runInContext(
+    extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(appJs, '_fmtSignedLakhs') + '\n' +
+    extractFn(appJs, '_getMonthlySeriesWithLiveOverlay') + '\n' +
+    extractFn(appJs, 'renderMonthlySummary') + '\n' +
+    `var breakupSummary = {
+      dates: ['2026-10-01', '2026-11-01', '2026-12-01'],
+      net_worth: { Total: { values: [377.96, 371.52, 389.94] } },
+      new_investment: { 'Total Investment': { values: [2.00, 2.00, 2.43] } }
+    };
+    var _getCurrentMonthLiveOverlay = () => null;`,
+    sb
+  );
+
+  // Select Dec 2026 ONLY (startIndex = 2, endIndex = 2)
+  sb.renderMonthlySummary(1, 2, 2);
+  const html = sb._els['monthly-summary-cards'].innerHTML;
+  assert(html.includes('+₹18.42 L'), `Expected NW Change +₹18.42 L, got:\n${html}`);
+  assert(html.includes('+4.96%'), 'Expected NW Change % +4.96%');
+  assert(html.includes('+₹2.43 L'), 'Expected New Investments +₹2.43 L');
+  assert(html.includes('+₹15.99 L'), 'Expected Market Returns +₹15.99 L');
+  assert(html.includes('+4.30%'), 'Expected Market Returns % +4.30%');
+  assert(html.includes('₹389.94 L'), 'Expected Current Net Worth ₹389.94 L');
+  assert(!html.includes('₹-'), 'Must use proper minus sign (−₹), never ₹-');
+
+  // All Time (startIndex = 0, endIndex = 2) must NOT double-count index 0 newInvestment
+  sb.renderMonthlySummary(3, 0, 2);
+  const allHtml = sb._els['monthly-summary-cards'].innerHTML;
+  // Opening = 377.96, Closing = 389.94 -> Change = +11.98 L, New Inv = 2.00 + 2.43 = +4.43 L, Return = +7.55 L
+  assert(allHtml.includes('+₹11.98 L'), 'All-time NW change should be +11.98 L');
+  assert(allHtml.includes('+₹4.43 L'), 'All-time New Inv should exclude index 0 (4.43 L, not 6.43 L)');
+  assert(allHtml.includes('+₹7.55 L'), 'All-time Market Return should be +7.55 L');
+});
+
+test('buildHeatmapData defaults to Market Return %, supports NW Change % toggle, and flags only current month as Live', () => {
+  const sb = makeSandbox();
+  vm.runInContext(
+    extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(appJs, '_fmtSignedLakhs') + '\n' +
+    extractFn(appJs, '_getMonthlySeriesWithLiveOverlay') + '\n' +
+    extractFn(appJs, 'buildHeatmapData') + '\n' +
+    `var _heatmapMetric = 'mkt';
+     var heatmapMonthData = [];
+     var breakupSummary = {
+       dates: ['2026-10-01', '2026-11-01', '2026-12-01'],
+       net_worth: { Total: { values: [377.96, 371.52, 389.94] } },
+       new_investment: { 'Total Investment': { values: [2.00, 2.00, 2.43] } }
+     };
+     var _getCurrentMonthLiveOverlay = () => null;`,
+    sb
+  );
+
+  sb.buildHeatmapData();
+  const dec = sb.heatmapMonthData[2];
+  assert.strictEqual(dec.isLive, false, 'Past month must not be marked Live');
+  assert(!dec.label.includes('Live'), 'Past month label must not say Live');
+  assert(Math.abs(dec.mktRetPct - ((18.42 - 2.43) / 371.52) * 100) < 0.01, 'Market Return % should be ~4.30%');
+  assert(Math.abs(dec.nwChangePct - (18.42 / 371.52) * 100) < 0.01, 'NW Change % should be ~4.96%');
+  assert.strictEqual(dec.change, dec.mktRetPct, 'Default metric should be Market Return %');
+
+  sb._heatmapMetric = 'nw';
+  sb.buildHeatmapData();
+  assert.strictEqual(sb.heatmapMonthData[2].change, sb.heatmapMonthData[2].nwChangePct, 'NW metric should match nwChangePct');
+});
+
+test('MAT (12M) bucket spans exactly 12 months even with 1st-of-month date format', () => {
+  const sb = makeSandbox();
+  const dates = [];
+  const nwVals = [];
+  const invVals = [];
+  for (let m = 0; m < 15; m++) {
+    const yr = 2025 + Math.floor((m + 9) / 12);
+    const mo = ((m + 9) % 12) + 1;
+    dates.push(`${yr}-${String(mo).padStart(2, '0')}-01`);
+    nwVals.push(100 + m * 10);
+    invVals.push(2);
+  }
+  sb.breakupSummary = {
+    dates,
+    net_worth: { Total: { values: nwVals } },
+    new_investment: { 'Total Investment': { values: invVals } },
+  };
+  vm.runInContext(
+    extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(appJs, '_patchCurrentBucketFromLedger') + '\n' +
+    extractFn(appJs, '_buildPeriodBuckets'),
+    sb
+  );
+  const mat = sb._buildPeriodBuckets('MAT');
+  const latest = mat[mat.length - 1];
+  // Ending 2026-12-01 -> must open at 2025-12-01 (12 months), NOT 2025-11-01 (13 months)!
+  assert.strictEqual(latest.closeDate, '2026-12-01');
+  assert.strictEqual(latest.openDate, '2025-12-01');
+});
+
+test('index.html exposes Heatmap metric toggle and periodic baseline note, and tickerOf preserves REIT -RR suffix', () => {
+  assert(indexHtml.includes('id="heatmap-metric-mkt"'), 'Heatmap Market Return % toggle exists');
+  assert(indexHtml.includes('id="heatmap-metric-nw"'), 'Heatmap NW Change % toggle exists');
+  assert(indexHtml.includes('id="periodic-baseline-note"'), 'Periodic baseline note exists');
+  assert(!appJs.includes(".replace(/-RR$/, '') + '.NS'"), 'Must not strip -RR suffix from NSE REIT tickers');
+});
+
+console.log(`\n${passed} periodic-and-mtd tests passed`);

@@ -148,9 +148,10 @@ async function fetchNiftySeries() {
         live = n50.last;
         nseGotData = true;
 
-        // If today is the 1st of the month, or first trading day of the month:
+        // Tentative flag until the Yahoo daily series tells us exactly how many
+        // sessions have traded so far this calendar month.
         const now = new Date();
-        if (now.getDate() === 1 || now.getDate() <= 3) {
+        if (now.getDate() === 1) {
           _niftyMonthlyPctReal = n50.percentChange;
           window._isFirstTradingDayOfMonth = true;
         }
@@ -185,13 +186,21 @@ async function fetchNiftySeries() {
     // Month-to-date: last close strictly before the 1st of the current month.
     const now = new Date();
     const monthStartMs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const curMonthPrefix = localDateStr(now).slice(0, 7);
+    const todayStr = localDateStr(now);
+    const toIstDay = (ms) => (typeof istDateString === 'function') ? istDateString(new Date(ms)) : localDateStr(new Date(ms));
+    const thisMonthBars = pts.filter(p => toIstDay(p.t).slice(0, 7) === curMonthPrefix);
+    const earlierBarsThisMonth = thisMonthBars.filter(p => toIstDay(p.t) < todayStr);
+    // True only when today is the very first trading day of the month (no prior
+    // session in the current calendar month). Fixes Jan 2/3 being misclassified
+    // as "first trading day" after Jan 1 already traded.
+    window._isFirstTradingDayOfMonth = earlierBarsThisMonth.length === 0 && (now.getDate() === 1 || thisMonthBars.length <= 1);
     let monthStartClose = null;
     for (const p of pts) if (p.t < monthStartMs) monthStartClose = p.c;
-    if (monthStartClose) {
-      const seriesMtd = ((live - monthStartClose) / monthStartClose) * 100;
-      if (!window._isFirstTradingDayOfMonth || _niftyMonthlyPctReal == null) {
-        _niftyMonthlyPctReal = seriesMtd;
-      }
+    if (window._isFirstTradingDayOfMonth && _niftyDailyPctReal != null) {
+      _niftyMonthlyPctReal = _niftyDailyPctReal;
+    } else if (monthStartClose) {
+      _niftyMonthlyPctReal = ((live - monthStartClose) / monthStartClose) * 100;
     }
   } catch {
     const snap = loadNiftySnapshot();
@@ -322,7 +331,7 @@ async function buildStockPerfSeries() {
     typeof hasLivePriceSource === 'function' && hasLivePriceSource(s.instrument) && s.qty > 0);
   if (!holdings.length) return null;
 
-  const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr).replace(/-RR$/, '') + '.NS';
+  const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr) + '.NS';
   const symbols = holdings.map(h => tickerOf(h.instrument));
   const closesBySym = await fetchSparkCloses(symbols);
 
@@ -2233,7 +2242,7 @@ async function initMarketOverviewTab() {
     ]);
 
     const now = new Date();
-    const isFirstTradingDay = window._isFirstTradingDayOfMonth === true || now.getDate() === 1;
+    const isFirstTradingDay = window._isFirstTradingDayOfMonth === true || (window._isFirstTradingDayOfMonth == null && now.getDate() === 1);
     const monthStartMs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const data = new Map();
 
@@ -2303,7 +2312,7 @@ async function _ensureMarketOverviewLongRange() {
     const all = [...MARKET_PINNED_INDICES, ...MARKET_MOVER_POOL];
     const longBySym = await fetchSparkCloses(all.map(i => i.symbol), '5y', '1wk');
     const now = new Date();
-    const isFirstTradingDay = window._isFirstTradingDayOfMonth === true || now.getDate() === 1;
+    const isFirstTradingDay = window._isFirstTradingDayOfMonth === true || (window._isFirstTradingDayOfMonth == null && now.getDate() === 1);
     const daysAgo = (n) => now.getTime() - n * 86400000;
     all.forEach(({ symbol }) => {
       const entry = marketOverviewData.get(symbol);
@@ -2422,23 +2431,25 @@ function _populateMarketOverviewPortfolioMetrics() {
     ? portfolioSummary.total_net_worth_lakhs
     : (liveStockLakhs + liveMfLakhs);
 
-  // 2. Daily gains (1D)
+  // 2. Daily gains (1D) — share exact previous-close / previous-NAV resolution with Daily Performance table.
   let totalStockGain = 0, totalMfGain = 0;
   let totalPrevStockValue = 0, totalPrevMfValue = 0;
   if (latestEquity) {
     latestEquity.forEach(s => {
       const prevClose = s.yesterdayClose || s.prevClose || 0;
-      if (prevClose > 0) totalPrevStockValue += prevClose * s.qty;
-      const gain = s.change ?? (prevClose > 0 ? ((s.ltp || 0) - prevClose) * s.qty : 0);
-      if (gain != null) totalStockGain += gain;
+      if (prevClose > 0) {
+        totalPrevStockValue += prevClose * s.qty;
+        totalStockGain += ((s.ltp || 0) - prevClose) * s.qty;
+      }
     });
   }
   if (latestMf) {
     latestMf.forEach(f => {
-      const prevNav = f.previousNav || f.prevNav || 0;
-      if (prevNav > 0) totalPrevMfValue += prevNav * f.qty;
-      const gain = f.change ?? (prevNav > 0 ? ((f.price || 0) - prevNav) * f.qty : 0);
-      if (gain != null) totalMfGain += gain;
+      const prevNav = (typeof resolveMfPreviousNav === 'function' ? resolveMfPreviousNav(f) : (f.previousNav || f.prevNav || 0)) || 0;
+      if (prevNav > 0) {
+        totalPrevMfValue += prevNav * f.qty;
+        totalMfGain += ((f.price || 0) - prevNav) * f.qty;
+      }
     });
   }
   const dailyStockPct = totalPrevStockValue > 0 ? (totalStockGain / totalPrevStockValue) * 100 : 0;
@@ -2446,31 +2457,28 @@ function _populateMarketOverviewPortfolioMetrics() {
   const dailyTotalPrev = totalPrevStockValue + totalPrevMfValue;
   const dailyTotalPct = dailyTotalPrev > 0 ? ((totalStockGain + totalMfGain) / dailyTotalPrev) * 100 : 0;
 
-  // 3. MTD gains
+  // 3. MTD gains — share exact calendar-month logic with Overview MTD Performance table.
+  const mtdCtx = typeof _getMtdContext === 'function' ? _getMtdContext() : null;
   let mtdStockGain = 0, mtdMfGain = 0;
   let mtdStockBase = 0, mtdMfBase = 0;
   if (latestEquity) {
     latestEquity.forEach(s => {
-      const base = (calendarMtdData?.stockPriceByInstrument?.get(s.instrument)) || s.yesterdayClose || s.basePrice || s.ltp;
-      if (base > 0) {
-        mtdStockBase += base * s.qty;
-        mtdStockGain += ((s.ltp || base) - base) * s.qty;
-      }
+      const res = mtdCtx ? _computeHoldingMtdGain(s, 'stock', mtdCtx) : { gain: 0, baseVal: (s.ltp || 0) * s.qty };
+      mtdStockBase += res.baseVal;
+      mtdStockGain += res.gain;
     });
   }
   if (latestMf) {
     latestMf.forEach(f => {
-      const base = (calendarMtdData?.mfNavByScheme?.get(f.scheme)) || f.previousNav || f.basePrice || f.price;
-      if (base > 0) {
-        mtdMfBase += base * f.qty;
-        mtdMfGain += ((f.price || base) - base) * f.qty;
-      }
+      const res = mtdCtx ? _computeHoldingMtdGain(f, 'mf', mtdCtx) : { gain: 0, baseVal: (f.price || 0) * f.qty };
+      mtdMfBase += res.baseVal;
+      mtdMfGain += res.gain;
     });
   }
-  const mtdStockPct = mtdStockBase > 0 ? (mtdStockGain / mtdStockBase) * 100 : dailyStockPct;
-  const mtdMfPct = mtdMfBase > 0 ? (mtdMfGain / mtdMfBase) * 100 : dailyMfPct;
+  const mtdStockPct = mtdStockBase > 0 ? (mtdStockGain / mtdStockBase) * 100 : 0;
+  const mtdMfPct = mtdMfBase > 0 ? (mtdMfGain / mtdMfBase) * 100 : 0;
   const mtdTotalBase = mtdStockBase + mtdMfBase;
-  const mtdTotalPct = mtdTotalBase > 0 ? ((mtdStockGain + mtdMfGain) / mtdTotalBase) * 100 : dailyTotalPct;
+  const mtdTotalPct = mtdTotalBase > 0 ? ((mtdStockGain + mtdMfGain) / mtdTotalBase) * 100 : 0;
 
   // 4. Time-weighted return for multi-month slices (m1, m3, m6, y1, y3, y5)
   const twrFor = (nwArr, newMoneyArr, months) => {
@@ -2486,15 +2494,21 @@ function _populateMarketOverviewPortfolioMetrics() {
   const bs = breakupSummary || {};
   const nw = bs.net_worth || {};
   const ni = bs.new_investment || {};
+  const overlay = (typeof _getCurrentMonthLiveOverlay === 'function') ? _getCurrentMonthLiveOverlay() : null;
+  const patchLast = (arr, val) => {
+    const out = (arr || []).slice();
+    if (overlay && val != null && out.length) out[out.length - 1] = val;
+    return out;
+  };
 
-  const nwTot = nw['Total']?.values || [];
-  const niTot = ni['Total Investment']?.values || [];
+  const nwTot = patchLast(nw['Total']?.values, overlay?.closeNW);
+  const niTot = patchLast(ni['Total Investment']?.values, overlay?.newInv);
 
-  const nwSt = nw['Stocks (Equity)']?.values || [];
-  const niSt = ni['Stocks (Equity)']?.values || [];
+  const nwSt = patchLast(nw['Stocks (Equity)']?.values, overlay?.live?.['Stocks (Equity)']);
+  const niSt = (ni['Stocks (Equity)']?.values || []).slice();
 
-  const nwMf = nw['Mutual Funds (Equity)']?.values || [];
-  const niMf = ni['Mutual Funds (Equity)']?.values || [];
+  const nwMf = patchLast(nw['Mutual Funds (Equity)']?.values, overlay?.live?.['Mutual Funds (Equity)']);
+  const niMf = (ni['Mutual Funds (Equity)']?.values || []).slice();
 
   marketOverviewData.set('portfolio:total', {
     symbol: 'portfolio:total',
@@ -3020,20 +3034,32 @@ function _prevTradingDay(date) {
   return x;
 }
 
-// Resolve previous NAV for a mutual fund holding across multiple daily sources
+// Convert mfapi DD-MM-YYYY date string to ISO YYYY-MM-DD (or null if invalid).
+function _mfNavDateToIso(navDate) {
+  if (!navDate) return null;
+  const parts = String(navDate).trim().split('-');
+  if (parts.length !== 3) return null;
+  const [d, m, y] = parts;
+  if (!d || !m || !y || y.length !== 4) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+// Resolve previous NAV for a mutual fund holding across genuine daily sources only.
+// Never falls back to basePrice (frozen snapshot) or avg_nav (cost basis), which
+// previously leaked multi-day or lifetime gains into 1-day MF returns.
 function resolveMfPreviousNav(f) {
   if (!f) return null;
   if (f.previousNav && !isNaN(f.previousNav) && f.previousNav > 0) {
     return parseFloat(f.previousNav);
   }
   try {
-    const snap = JSON.parse(localStorage.getItem('ag_price_snap_' + f.scheme) || 'null');
+    const snap = (typeof loadPriceSnapshot === 'function') ? loadPriceSnapshot(f.scheme) : null;
     if (snap) {
+      if (snap.nav && snap.navDate && f.navDate && snap.navDate !== f.navDate && !isNaN(snap.nav) && snap.nav > 0) {
+        return parseFloat(snap.nav);
+      }
       if (snap.prevNav && !isNaN(snap.prevNav) && snap.prevNav > 0) {
         return parseFloat(snap.prevNav);
-      }
-      if (snap.nav && snap.navDate && f.navDate && snap.navDate !== f.navDate) {
-        return parseFloat(snap.nav);
       }
     }
   } catch (_) {}
@@ -3044,27 +3070,92 @@ function resolveMfPreviousNav(f) {
       const cached = JSON.parse(localStorage.getItem(`ag_mf_nav_cache_${code}`) || 'null');
       if (cached && cached.series && Array.isArray(cached.series.closes)) {
         const closes = cached.series.closes;
+        const dates = Array.isArray(cached.series.dates) ? cached.series.dates : [];
         if (closes.length >= 2) {
           const lastClose = closes[closes.length - 1];
-          if (lastClose === f.price) {
-            const prev = closes[closes.length - 2];
-            if (prev && !isNaN(prev) && prev > 0) return parseFloat(prev);
-          } else {
-            if (lastClose && !isNaN(lastClose) && lastClose > 0) return parseFloat(lastClose);
-          }
+          const curIso = _mfNavDateToIso(f.navDate);
+          const lastIso = dates.length ? istDateString(new Date(dates[dates.length - 1])) : null;
+          const isSameLatest = (curIso && lastIso)
+            ? curIso === lastIso
+            : Math.abs(lastClose - (f.price || 0)) < 1e-4;
+          const candidate = isSameLatest ? closes[closes.length - 2] : lastClose;
+          if (candidate && !isNaN(candidate) && candidate > 0) return parseFloat(candidate);
         }
       }
     }
   } catch (_) {}
-  if (f.basePrice && !isNaN(f.basePrice) && f.basePrice > 0 && f.basePrice !== f.price) {
-    return parseFloat(f.basePrice);
-  }
-  if (f.avg_nav && !isNaN(f.avg_nav) && f.avg_nav > 0 && f.avg_nav !== f.price) {
-    return parseFloat(f.avg_nav);
-  }
   return null;
 }
 if (typeof window !== 'undefined') window.resolveMfPreviousNav = resolveMfPreviousNav;
+
+function _getMtdContext() {
+  const now = new Date();
+  const monthStartDate = new Date(now.getFullYear(), now.getMonth(), 1);
+  const monthStartStr = localDateStr(monthStartDate);
+  const prevMonthEndStr = localDateStr(new Date(now.getFullYear(), now.getMonth(), 0));
+  const calMonth = monthStartStr.slice(0, 7);
+  const calReady = !!(calendarMtdData && calendarMtdData.month === calMonth);
+  const isFirstTradingDay = window._isFirstTradingDayOfMonth === true;
+  const hasLive = !!(typeof window !== 'undefined' && window.lastRefreshReport);
+  const baseDate = (typeof frozenBase !== 'undefined' && frozenBase) ? frozenBase.baseDate : null;
+  const baseIsMonthAligned = !!(baseDate && baseDate >= prevMonthEndStr);
+  return { monthStartDate, monthStartStr, prevMonthEndStr, calMonth, calReady, isFirstTradingDay, hasLive, baseDate, baseIsMonthAligned };
+}
+
+function _computeHoldingMtdGain(holding, type, ctx) {
+  if (!holding) return { gain: 0, baseVal: 0, pending: true };
+  const qty = holding.qty || 0;
+  const curPrice = type === 'stock' ? (holding.ltp || 0) : (holding.price || 0);
+
+  if (type === 'stock') {
+    const priceIso = holding.priceAsOf ? istDateString(new Date(holding.priceAsOf)) : null;
+    const hasThisMonthPrice = priceIso ? priceIso >= ctx.monthStartStr : null;
+    // Before the stock trades in the new calendar month (pre-open, holiday, stale),
+    // there is no MTD movement yet — never leak the prior month's last session move.
+    if (hasThisMonthPrice === false) {
+      return { gain: 0, baseVal: curPrice * qty, pending: true };
+    }
+    if (ctx.isFirstTradingDay && holding.yesterdayClose > 0 && hasThisMonthPrice === true) {
+      return { gain: (curPrice - holding.yesterdayClose) * qty, baseVal: holding.yesterdayClose * qty, pending: false };
+    }
+    if (ctx.calReady) {
+      const basePrice = calendarMtdData.stockPriceByInstrument.get(holding.instrument);
+      if (basePrice != null && basePrice > 0) {
+        return { gain: (curPrice - basePrice) * qty, baseVal: basePrice * qty, pending: false };
+      }
+    }
+    if (ctx.hasLive && ctx.baseIsMonthAligned && holding.basePrice > 0) {
+      return { gain: (curPrice - holding.basePrice) * qty, baseVal: holding.basePrice * qty, pending: false };
+    }
+    return { gain: 0, baseVal: curPrice * qty, pending: hasThisMonthPrice !== true };
+  }
+
+  // Mutual Fund
+  const navIso = _mfNavDateToIso(holding.navDate);
+  const hasThisMonthNav = navIso ? navIso >= ctx.monthStartStr : null;
+  // On the 1st of the month (before AMFI publishes that evening's NAV), navDate
+  // is still from the previous calendar month — MTD return is 0 until a new NAV posts.
+  if (hasThisMonthNav === false) {
+    return { gain: 0, baseVal: curPrice * qty, pending: true };
+  }
+  if (ctx.isFirstTradingDay && hasThisMonthNav === true) {
+    const prevNav = typeof resolveMfPreviousNav === 'function' ? resolveMfPreviousNav(holding) : null;
+    const prevNavIso = _mfNavDateToIso(holding.prevNavDate);
+    if (prevNav > 0 && (!prevNavIso || prevNavIso < ctx.monthStartStr)) {
+      return { gain: (curPrice - prevNav) * qty, baseVal: prevNav * qty, pending: false };
+    }
+  }
+  if (ctx.calReady) {
+    const baseNav = calendarMtdData.mfNavByScheme.get(holding.scheme);
+    if (baseNav != null && baseNav > 0) {
+      return { gain: (curPrice - baseNav) * qty, baseVal: baseNav * qty, pending: false };
+    }
+  }
+  if (ctx.hasLive && ctx.baseIsMonthAligned && holding.basePrice > 0) {
+    return { gain: (curPrice - holding.basePrice) * qty, baseVal: holding.basePrice * qty, pending: false };
+  }
+  return { gain: 0, baseVal: curPrice * qty, pending: hasThisMonthNav !== true };
+}
 
 // ── Daily Overview Table (top gainers across stocks & MFs by daily value) ──
 function renderDailyOverviewTable() {
@@ -3105,10 +3196,10 @@ function renderDailyOverviewTable() {
     if (dailyGain !== null) totalStockGain += dailyGain;
   });
 
-  // MFs: daily change uses previous NAV when the NAV provider returns it, with historical/snapshot fallback.
+  // MFs: daily change uses previous NAV from genuine daily sources only.
   latestMf.forEach(f => {
-    let previousNav = typeof resolveMfPreviousNav === 'function' ? resolveMfPreviousNav(f) : (f.previousNav || null);
-    f.previousNav = previousNav;
+    const previousNav = typeof resolveMfPreviousNav === 'function' ? resolveMfPreviousNav(f) : (f.previousNav || null);
+    if (previousNav && !f.previousNav) f.previousNav = previousNav;
     // On weekends: price = Friday's NAV, previousNav = Thursday's NAV → shows Friday's change.
 
     const gain = previousNav ? (f.price - previousNav) * f.qty : null;
@@ -3305,7 +3396,7 @@ async function _fetchCalendarMtdData(month) {
   // Stocks: one batched Yahoo request for everything with a live price source.
   const stockPriceByInstrument = new Map();
   try {
-    const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr).replace(/-RR$/, '') + '.NS';
+    const tickerOf = (instr) => (typeof resolveYahooSymbol === 'function' ? resolveYahooSymbol(instr) : instr) + '.NS';
     const stockHoldings = (latestEquity || []).filter(s =>
       typeof hasLivePriceSource === 'function' && hasLivePriceSource(s.instrument) && s.qty > 0);
     const closesBySym = await fetchSparkCloses(stockHoldings.map(h => tickerOf(h.instrument)));
@@ -3370,6 +3461,7 @@ async function _fetchCalendarMtdData(month) {
 function refreshCalendarMtdAndRerender() {
   ensureCalendarMtdData().then(() => {
     if (document.getElementById('monthly-overview-body')) renderMonthlyOverviewTable();
+    if (document.getElementById('market-overview-grid') && typeof renderMarketOverviewCards === 'function') renderMarketOverviewCards();
   });
 }
 
@@ -3382,66 +3474,24 @@ function renderMonthlyOverviewTable() {
 
   // Headline: "MTD Performance (since <calendar month start>)" — always the 1st of
   // the current calendar month, independent of when Close Period last ran.
-  const _now = new Date();
-  const _monthStartDate = new Date(_now.getFullYear(), _now.getMonth(), 1);
+  const mtdCtx = _getMtdContext();
+  const _monthStartDate = mtdCtx.monthStartDate;
+  const _monthShort = _monthStartDate.toLocaleDateString('en-GB', { month: 'short' });
   const _mTitleEl = document.getElementById('monthly-overview-title');
   if (_mTitleEl) {
     _mTitleEl.textContent = `🏆 MTD Performance (since ${_fmtDMY(_monthStartDate)})`;
   }
 
-  // Period gain per holding, calendar-month basis:
-  //  • Preferred: live price/NAV vs. the price as of the last close BEFORE this
-  //    calendar month started (fetched by ensureCalendarMtdData — a real market
-  //    price, not tied to when Close Period was last run).
-  //  • Fallback while that data is loading (or unavailable for a holding): the old
-  //    thisMonthGain/historicalHoldings-based estimate, so the table isn't blank.
-  const hasLive = !!(window.lastRefreshReport);
-  const _baseDate = (typeof frozenBase !== 'undefined' && frozenBase) ? frozenBase.baseDate : null;
-  const _calMonth = currentCalendarMonthStr();
-  const calReady = calendarMtdData && calendarMtdData.month === _calMonth;
-
-  // Heuristic: If Nifty 50 detected today is the first trading day of the month, 
-  // the MTD base price should identically equal the Daily "yesterdayClose" / "previousNav".
-  // This fixes discrepancies caused by Yahoo's 1mo series lagging a day behind.
-  const isFirstTradingDay = window._isFirstTradingDayOfMonth === true;
-
-  const periodGain = (holding, type) => {
-    if (isFirstTradingDay && type === 'stock') {
-      const prevClose = holding.yesterdayClose;
-      if (prevClose > 0) {
-        const curPrice = holding.ltp;
-        return { gain: (curPrice - prevClose) * holding.qty, baseVal: prevClose * holding.qty };
-      }
-    }
-
-    if (calReady) {
-      const basePrice = type === 'stock'
-        ? calendarMtdData.stockPriceByInstrument.get(holding.instrument)
-        : calendarMtdData.mfNavByScheme.get(holding.scheme);
-      if (basePrice != null) {
-        const curPrice = type === 'stock' ? holding.ltp : holding.price;
-        return { gain: (curPrice - basePrice) * holding.qty, baseVal: basePrice * holding.qty };
-      }
-    }
-    if (hasLive && holding.thisMonthGain) {
-      return { gain: holding.thisMonthGain, baseVal: (holding.basePrice ?? 0) * holding.qty };
-    }
-    const obj = type === 'stock'
-      ? ((typeof getStockHistoryKey === 'function' && getStockHistoryKey(holding.instrument)) || historicalHoldings.stocks?.[holding.instrument])
-      : historicalHoldings.mfs?.[holding.scheme];
-    let h = obj?.history;
-    if (h && _baseDate) h = h.filter(p => p.date <= _baseDate); // month-end snapshots only
-    if (h && h.length >= 2) {
-      const cur = h[h.length - 1].cur_val || 0;
-      const prev = h[h.length - 2].cur_val || 0;
-      return { gain: cur - prev, baseVal: prev };
-    }
-    return { gain: 0, baseVal: holding.cur_val || 0 };
-  };
+  const hasLive = mtdCtx.hasLive;
+  const calReady = mtdCtx.calReady;
   if (!calReady) refreshCalendarMtdAndRerender();
 
+  let stockPendingCount = 0;
+  let mfPendingCount = 0;
+
   latestEquity.forEach(s => {
-    const { gain, baseVal } = periodGain(s, 'stock');
+    const { gain, baseVal, pending } = _computeHoldingMtdGain(s, 'stock', mtdCtx);
+    if (pending) stockPendingCount++;
     const gainPct = baseVal > 0 ? (gain / baseVal) * 100 : 0;
     combined.push({ name: s.instrument, type: 'Stock', qty: s.qty, baseVal, currentVal: s.cur_val, gain, gainPct, priceDate: priceNavDateStr(s, 'Stock') });
     totalStockMonthlyGain += gain;
@@ -3449,7 +3499,8 @@ function renderMonthlyOverviewTable() {
   });
 
   latestMf.forEach(f => {
-    const { gain, baseVal } = periodGain(f, 'mf');
+    const { gain, baseVal, pending } = _computeHoldingMtdGain(f, 'mf', mtdCtx);
+    if (pending) mfPendingCount++;
     const gainPct = baseVal > 0 ? (gain / baseVal) * 100 : 0;
     combined.push({ name: f.scheme, type: 'MF', qty: f.qty, baseVal, currentVal: f.cur_val, gain, gainPct, priceDate: priceNavDateStr(f, 'MF') });
     totalMfMonthlyGain += gain;
@@ -3467,16 +3518,21 @@ function renderMonthlyOverviewTable() {
   const totalBaseVal = totalStockBaseVal + totalMfBaseVal;
   const monthlyTotalPct = totalBaseVal > 0 ? (totalMonthlyGain / totalBaseVal) * 100 : 0;
 
-  // ── Real Sensex monthly change (falls back to 0 if not yet fetched) ──
+  // ── Real Nifty monthly change (falls back to 0 if not yet fetched) ──
   const niftyMonthlyPct = _niftyMonthlyPctReal ?? 0;
   const niftyMonthlyLabel = _niftyMonthlyPctReal != null ? 'Month-to-date change (Nifty 50)' : 'Monthly change (loading…)';
 
-  // Period label: live MTD (from refreshed prices or the 30-day perf series) vs the
-  // last completed period from history.
+  // Period label: clearly surface when holdings haven't posted a current-month price/NAV yet.
   const _lastPeriodDate = (breakupSummary.dates || []).slice(-1)[0];
   const periodLabel = hasLive
     ? 'month to date (live)'
     : `period to ${_lastPeriodDate ? formatDateString(_lastPeriodDate) : 'last close'}`;
+  const stockSubLabel = (latestEquity.length > 0 && stockPendingCount === latestEquity.length)
+    ? `awaiting ${_monthShort} close`
+    : (stockPendingCount > 0 ? `${periodLabel} · ${stockPendingCount} pending` : periodLabel);
+  const mfSubLabel = (latestMf.length > 0 && mfPendingCount === latestMf.length)
+    ? `awaiting ${_monthShort} NAV`
+    : (mfPendingCount > 0 ? `${periodLabel} · ${mfPendingCount} pending` : periodLabel);
 
   // New investment this CALENDAR month, from the ledger only. The closed-period
   // breakup total is NOT included here — it represents new_investment "since the
@@ -3511,14 +3567,14 @@ function renderMonthlyOverviewTable() {
         <div class="tab-kpi-value ${totalStockMonthlyGain >= 0 ? 'trend-up' : 'trend-down'}">
           ${totalStockMonthlyGain >= 0 ? '+' : ''}${formatINR(totalStockMonthlyGain)} <span class="tab-kpi-inline-pct">(${monthlyStockPct >= 0 ? '+' : ''}${monthlyStockPct.toFixed(2)}%)</span>
         </div>
-        <div class="tab-kpi-sub">${periodLabel}</div>
+        <div class="tab-kpi-sub">${stockSubLabel}</div>
       </div>
       <div class="tab-kpi-card${monthlyTypeFilter === 'mf' ? ' filter-active' : ''}" style="--card-accent:${totalMfMonthlyGain >= 0 ? G : R}; cursor:pointer;" onclick="setMonthlyTypeFilter('mf')">
         <div class="tab-kpi-label">Period Gain — MFs</div>
         <div class="tab-kpi-value ${totalMfMonthlyGain >= 0 ? 'trend-up' : 'trend-down'}">
           ${totalMfMonthlyGain >= 0 ? '+' : ''}${formatINR(totalMfMonthlyGain)} <span class="tab-kpi-inline-pct">(${monthlyMfPct >= 0 ? '+' : ''}${monthlyMfPct.toFixed(2)}%)</span>
         </div>
-        <div class="tab-kpi-sub">${periodLabel}</div>
+        <div class="tab-kpi-sub">${mfSubLabel}</div>
       </div>
       <div class="tab-kpi-card${monthlyTypeFilter === 'all' ? ' filter-active' : ''}" style="--card-accent:${totalMonthlyGain >= 0 ? G : R}; cursor:pointer;" onclick="setMonthlyTypeFilter('all')">
         <div class="tab-kpi-label">Combined Gain</div>
@@ -7013,8 +7069,41 @@ let monthlyActivityChart = null;
 // Heatmap selection state: stores indices of selected heatmap cells
 let heatmapSelectedIndices = new Set();
 let heatmapMonthData = []; // Stores the full month data for the heatmap
+let _heatmapMetric = 'mkt'; // 'mkt' (Market Return %) | 'nw' (Total NW Change %)
 let rangeStartIdx = null;
 let rangeEndIdx = null;
+
+// Return monthly Net Worth / New Investment arrays with the read-only live
+// current-month overlay applied so Heatmap, Portfolio Changes, and Periodic
+// Performance all agree on the current in-progress month.
+function _getMonthlySeriesWithLiveOverlay() {
+  const dates = (breakupSummary && breakupSummary.dates) ? breakupSummary.dates : [];
+  const nwTotal = (breakupSummary?.net_worth?.['Total']?.values || []).slice();
+  const newInvTotal = (breakupSummary?.new_investment?.['Total Investment']?.values || []).slice();
+  const overlay = (typeof _getCurrentMonthLiveOverlay === 'function') ? _getCurrentMonthLiveOverlay() : null;
+  let liveLastIdx = -1;
+  if (overlay && overlay.lastIdx >= 0 && overlay.lastIdx < nwTotal.length) {
+    nwTotal[overlay.lastIdx] = overlay.closeNW;
+    if (overlay.lastIdx < newInvTotal.length) newInvTotal[overlay.lastIdx] = overlay.newInv;
+    liveLastIdx = overlay.lastIdx;
+  }
+  return { dates, nwTotal, newInvTotal, liveLastIdx };
+}
+
+function _fmtSignedLakhs(v) {
+  const num = Number(v) || 0;
+  return `${num >= 0 ? '+' : '−'}${formatLakhs(Math.abs(num))}`;
+}
+
+function switchHeatmapMetric(mode, btn) {
+  _heatmapMetric = mode === 'nw' ? 'nw' : 'mkt';
+  document.querySelectorAll('#heatmap-metric-mkt, #heatmap-metric-nw').forEach(b => {
+    b.classList.toggle('active', b === btn || b.id === `heatmap-metric-${_heatmapMetric}`);
+  });
+  if (typeof syncAllSegThumbs === 'function') syncAllSegThumbs();
+  buildHeatmapData();
+  renderMonthlyHeatmap();
+}
 
 // ── Periodic Performance ────────────────────────────────────────────────────
 
@@ -7046,13 +7135,12 @@ function _buildPeriodBuckets(gran) {
       const endYr     = +endDate.slice(0, 4);
       const endMo     = +endDate.slice(5, 7);
       // Target start: 12 months before endDate
-      const startYr   = endMo === 12 ? endYr - 1 : endYr - 1;
-      const startMo   = endMo === 12 ? 12 : endMo;
       const targetStart = `${(endYr - 1).toString().padStart(4,'0')}-${endMo.toString().padStart(2,'0')}`;
-      // Find the closest index at or before targetStart
+      // Compare YYYY-MM so a 1st-of-month snapshot (e.g. '2025-12-01') isn't skipped
+      // when matching targetStart ('2025-12'), which previously yielded 13-month windows.
       let s = -1;
       for (let j = e - 1; j >= 0; j--) {
-        if (dates[j] <= targetStart) { s = j; break; }
+        if (dates[j].slice(0, 7) <= targetStart) { s = j; break; }
       }
       if (s < 0) break; // not enough history for a full year
 
@@ -7065,6 +7153,8 @@ function _buildPeriodBuckets(gran) {
       buckets.unshift({
         label:    `MAT ${endDate.slice(0, 7)}`,
         shortLbl: endDate.slice(0, 7),
+        openDate: dates[s],
+        closeDate: endDate,
         openNW, closeNW, deltaNW,
         newInv, mktRet,
         deltaNWPct:  openNW ? (deltaNW / openNW) * 100 : 0,
@@ -7110,6 +7200,8 @@ function _buildPeriodBuckets(gran) {
     buckets.push({
       label:    key,
       shortLbl: key,
+      openDate: dates[openIdx],
+      closeDate: dates[closeIdx],
       openNW, closeNW, deltaNW,
       newInv, mktRet,
       deltaNWPct: openNW ? (deltaNW / openNW) * 100 : 0,
@@ -7156,6 +7248,7 @@ function _patchCurrentBucketFromLedger(buckets, gran, bucketOf) {
     ? portfolioSummary.total_net_worth_lakhs : last.closeNW;
 
   last.closeNW = closeNW;
+  last.closeDate = todayStr;
   last.deltaNW = closeNW - last.openNW;
   last.newInv = newInv;
   last.mktRet = last.deltaNW - newInv;
@@ -7225,6 +7318,10 @@ function renderPeriodicPerformance(gran) {
     : `${v >= 0 ? '+' : '−'}${formatLakhs(Math.abs(v))}`;
 
   const deltaClass = v => v >= 0 ? 'trend-up' : 'trend-down';
+  const bucketTitle = b => {
+    if (!b || !b.openDate || !b.closeDate) return '';
+    return `${b.label}: Open ${b.openDate} (${formatLakhs(b.openNW)}) → Close ${b.isPartial ? 'Live ' : ''}${b.closeDate} (${formatLakhs(b.closeNW)})`;
+  };
 
   const compHTML = comparisons.map(({ label, a, aLbl, b, bLbl }) => {
     const nwDelta   = a.deltaNWPct - b.deltaNWPct;
@@ -7234,7 +7331,7 @@ function renderPeriodicPerformance(gran) {
     <div class="periodic-comp-card">
       <div class="periodic-comp-title">${label}</div>
       <table class="periodic-comp-table">
-        <thead><tr><th>Metric</th><th>${aLbl}${a.isPartial ? '*' : ''}</th><th>${bLbl}${b.isPartial ? '*' : ''}</th><th>Δ</th></tr></thead>
+        <thead><tr><th>Metric</th><th title="${escapeAttr(bucketTitle(a))}">${aLbl}${a.isPartial ? '*' : ''}</th><th title="${escapeAttr(bucketTitle(b))}">${bLbl}${b.isPartial ? '*' : ''}</th><th>Δ</th></tr></thead>
         <tbody>
           <tr>
             <td>NW Change</td>
@@ -7273,6 +7370,25 @@ function renderPeriodicPerformance(gran) {
 
   document.getElementById('periodic-comparisons').innerHTML = compHTML ||
     '<div style="color:var(--text-muted);padding:1rem">Not enough data for comparison</div>';
+
+  // Surface a concise note when the current monthly bucket opens on a mid-month
+  // snapshot (not the prior month-end), explaining why CM* can differ from daily/MTD returns.
+  const noteEl = document.getElementById('periodic-baseline-note');
+  if (noteEl) {
+    const curB = buckets[buckets.length - 1];
+    let msg = '';
+    if (_periodicGran === 'M' && curB && curB.isPartial && curB.openDate) {
+      const openMonthEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(curB.openDate) : '';
+      const openIsMidMonth = openMonthEnd && curB.openDate < openMonthEnd && !curB.openDate.endsWith('-01');
+      if (openIsMidMonth) {
+        msg = `Note: ${curB.label}* is measured vs the ${curB.openDate} snapshot (not month-end ${openMonthEnd}), so it includes moves after ${curB.openDate} plus non-equity assets (Gold, PF, PPF, NPS, Loan, etc.).`;
+      } else {
+        msg = `Note: ${curB.label}* tracks total Net Worth (incl. Gold, PF, PPF, NPS, Bonds, Cash, Crypto, Real Estate & Loan) since ${curB.openDate} (${formatLakhs(curB.openNW)}). Overview Daily/MTD tracks Stocks + MFs only.`;
+      }
+    }
+    noteEl.textContent = msg;
+    noteEl.style.display = msg ? 'block' : 'none';
+  }
 
   // ── Bar Chart ──
   // breakupSummary stores values in lakhs already — no conversion needed
@@ -7514,16 +7630,30 @@ function sortUlMf(col) {
 
 // Build the heatmap month data array (used for selection and filtering)
 function buildHeatmapData() {
-  const dates = breakupSummary.dates;
-  const nwTotal = breakupSummary.net_worth["Total"].values;
+  const { dates, nwTotal, newInvTotal, liveLastIdx } = _getMonthlySeriesWithLiveOverlay();
   heatmapMonthData = [];
-  
+
   for (let i = 0; i < nwTotal.length; i++) {
-    const change = i > 0 ? ((nwTotal[i] - nwTotal[i-1]) / nwTotal[i-1]) * 100 : 0;
+    const openNW = i > 0 ? nwTotal[i - 1] : nwTotal[0];
+    const closeNW = nwTotal[i];
+    const deltaNW = closeNW - openNW;
+    const newInv = i > 0 ? (newInvTotal[i] || 0) : 0;
+    const mktRet = i > 0 ? (deltaNW - newInv) : 0;
+    const nwChangePct = (i > 0 && openNW > 0) ? (deltaNW / openNW) * 100 : 0;
+    const mktRetPct = (i > 0 && openNW > 0) ? (mktRet / openNW) * 100 : 0;
+    const isLive = (i === liveLastIdx);
+    const displayLabel = formatDateString(dates[i]) + (isLive ? '*' : '');
     heatmapMonthData.push({
-      label: (i === nwTotal.length - 1 && new Date(dates[i]) > new Date(dates[dates.length - 2])) ? 'Live (Current)' : formatDateString(dates[i]),
-      change: change,
-      value: nwTotal[i],
+      label: displayLabel,
+      change: _heatmapMetric === 'nw' ? nwChangePct : mktRetPct,
+      nwChangePct,
+      mktRetPct,
+      deltaNW,
+      mktRet,
+      newInv,
+      openNW,
+      value: closeNW,
+      isLive,
       index: i,
       date: dates[i]
     });
@@ -7601,28 +7731,40 @@ function updateAllSections() {
 }
 
 function renderMonthlySummary(count = 12, startIndex = 0, endIndex = null) {
-  const dates = breakupSummary.dates;
-  const nwTotal = breakupSummary.net_worth["Total"].values;
-  const newInvTotal = breakupSummary.new_investment["Total Investment"].values;
-  
+  const { nwTotal, newInvTotal, liveLastIdx } = _getMonthlySeriesWithLiveOverlay();
+  if (!nwTotal.length) return;
+
   // If endIndex not provided, use the last available index
-  if (endIndex === null) endIndex = nwTotal.length - 1;
-  
+  if (endIndex === null || endIndex >= nwTotal.length) endIndex = nwTotal.length - 1;
+  if (startIndex < 0) startIndex = 0;
+  if (startIndex > endIndex) startIndex = endIndex;
+
+  // Match Periodic Performance accounting identity:
+  // Opening NW = previous month's closing NW (for startIndex > 0), and sum
+  // New Investments across [startIndex..endIndex] inclusive. For startIndex === 0
+  // there is no prior snapshot, so nwTotal[0] is the opening balance and new
+  // investments are summed from index 1 onward (never double-counting index 0).
+  const openIdx = startIndex > 0 ? startIndex - 1 : 0;
+  const sumFrom = startIndex > 0 ? startIndex : 1;
   const currentValue = nwTotal[endIndex];
-  const periodStartValue = nwTotal[startIndex];
+  const periodStartValue = nwTotal[openIdx];
   const monthChange = currentValue - periodStartValue;
-  const monthChangePct = (monthChange / periodStartValue) * 100;
-  
-  // Calculate new investments (sum of monthly investments in the selected range)
+  const monthChangePct = periodStartValue > 0 ? (monthChange / periodStartValue) * 100 : 0;
+
   let newInvestment = 0;
-  for (let i = startIndex; i <= endIndex; i++) {
-    newInvestment += newInvTotal[i];
+  for (let i = sumFrom; i <= endIndex; i++) {
+    newInvestment += (newInvTotal[i] || 0);
   }
-  
-  // Calculate returns (change - new investment)
+
+  // Market Returns = NW Change − New Investment
   const returns = monthChange - newInvestment;
-  const returnsPct = (returns / periodStartValue) * 100;
-  
+  const returnsPct = periodStartValue > 0 ? (returns / periodStartValue) * 100 : 0;
+
+  const isLatestEnd = endIndex === nwTotal.length - 1;
+  const endValLabel = isLatestEnd
+    ? (endIndex === liveLastIdx ? 'Current Net Worth (Live)' : 'Current Net Worth')
+    : 'Ending Net Worth';
+
   const container = document.getElementById('monthly-summary-cards');
   container.innerHTML = `
     <div class="monthly-kpi-card">
@@ -7632,17 +7774,17 @@ function renderMonthlySummary(count = 12, startIndex = 0, endIndex = null) {
       <div class="monthly-kpi-content">
         <div class="monthly-kpi-label">Net Worth Change</div>
         <div class="monthly-kpi-value ${monthChange >= 0 ? 'trend-up' : 'trend-down'}">
-          ${monthChange >= 0 ? '+' : ''}${formatLakhs(monthChange)}
+          ${_fmtSignedLakhs(monthChange)}
         </div>
         <div class="monthly-kpi-sub">${monthChangePct >= 0 ? '+' : ''}${monthChangePct.toFixed(2)}%</div>
       </div>
     </div>
     
     <div class="monthly-kpi-card">
-      <div class="monthly-kpi-icon positive">💰</div>
+      <div class="monthly-kpi-icon ${newInvestment >= 0 ? 'positive' : 'negative'}">💰</div>
       <div class="monthly-kpi-content">
         <div class="monthly-kpi-label">New Investments</div>
-        <div class="monthly-kpi-value">+${formatLakhs(newInvestment)}</div>
+        <div class="monthly-kpi-value">${_fmtSignedLakhs(newInvestment)}</div>
         <div class="monthly-kpi-sub">Added capital</div>
       </div>
     </div>
@@ -7654,7 +7796,7 @@ function renderMonthlySummary(count = 12, startIndex = 0, endIndex = null) {
       <div class="monthly-kpi-content">
         <div class="monthly-kpi-label">Market Returns</div>
         <div class="monthly-kpi-value ${returns >= 0 ? 'trend-up' : 'trend-down'}">
-          ${returns >= 0 ? '+' : ''}${formatLakhs(returns)}
+          ${_fmtSignedLakhs(returns)}
         </div>
         <div class="monthly-kpi-sub">${returnsPct >= 0 ? '+' : ''}${returnsPct.toFixed(2)}%</div>
       </div>
@@ -7663,7 +7805,7 @@ function renderMonthlySummary(count = 12, startIndex = 0, endIndex = null) {
     <div class="monthly-kpi-card">
       <div class="monthly-kpi-icon positive">🎯</div>
       <div class="monthly-kpi-content">
-        <div class="monthly-kpi-label">Current Net Worth</div>
+        <div class="monthly-kpi-label">${endValLabel}</div>
         <div class="monthly-kpi-value">${formatLakhs(currentValue)}</div>
         <div class="monthly-kpi-sub">Total portfolio value</div>
       </div>
@@ -7739,6 +7881,7 @@ function renderMonthlyMovers(count = 1, startIndex = 0, endIndex = null) {
   const nwTotal = breakupSummary.net_worth["Total"].values;
   if (endIndex === null) endIndex = nwTotal.length - 1;
 
+  const openDate = startIndex > 0 ? dates[startIndex - 1] : dates[startIndex];
   const selectedStartDate = dates[startIndex];
   const selectedEndDate   = dates[endIndex];
 
@@ -7791,7 +7934,13 @@ function renderMonthlyMovers(count = 1, startIndex = 0, endIndex = null) {
       startIdx = 0;
       endIdx   = history.length - 1;
     } else {
-      startIdx = history.findIndex(h => h.date >= selectedStartDate);
+      // Single-month selections need the previous period's snapshot as the opening price.
+      const lookupStart = startIndex > 0 ? openDate : selectedStartDate;
+      startIdx = -1;
+      for (let h = history.length - 1; h >= 0; h--) {
+        if (history[h].date <= lookupStart) { startIdx = h; break; }
+      }
+      if (startIdx === -1) startIdx = history.findIndex(h => h.date >= selectedStartDate);
       if (startIdx === -1) startIdx = 0;
       endIdx = -1;
       for (let h = history.length - 1; h >= 0; h--) {
@@ -7912,14 +8061,15 @@ function renderMonthlyHeatmap() {
         
         const isSelected = heatmapSelectedIndices.has(m.index);
         const selectedClass = isSelected ? 'selected' : '';
-        
-        const [monthTxt, yearTxt] = m.label.split(' ');
+        const baseLabel = formatDateString(m.date);
+        const [monthTxt, yearTxt] = baseLabel.split(' ');
+        const tip = `${m.label}${m.isLive ? ' (Live)' : ''} — Market Return: ${m.mktRetPct >= 0 ? '+' : ''}${m.mktRetPct.toFixed(2)}% (${_fmtSignedLakhs(m.mktRet)}) | NW Change: ${m.nwChangePct >= 0 ? '+' : ''}${m.nwChangePct.toFixed(2)}% (${_fmtSignedLakhs(m.deltaNW)}) | New Inv: ${_fmtSignedLakhs(m.newInv)} — Click to select range`;
         return `
           <div class="heatmap-cell ${selectedClass}" style="background: ${color}"
                onclick="selectHeatmapRange(${m.index})"
-               title="${m.label}: ${change >= 0 ? '+' : ''}${change.toFixed(1)}% — Click to select range">
-            <div class="heatmap-year">${yearTxt || ''}</div>
-            <div class="heatmap-month">${monthTxt}</div>
+               title="${escapeAttr(tip)}">
+            <div class="heatmap-year">${yearTxt || ''}${m.isLive ? ' · Live' : ''}</div>
+            <div class="heatmap-month">${monthTxt}${m.isLive ? '*' : ''}</div>
             <div class="heatmap-change">${change >= 0 ? '+' : ''}${change.toFixed(1)}%</div>
           </div>
         `;

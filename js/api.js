@@ -692,6 +692,7 @@ async function refreshPrices(stocksOnly = false) {
         fund.lastRefreshDate = String(snap.refreshDate || refreshDateStr).replace(/ \(stale\)$/, '') + ' (stale)';
         fund.navDate = snap.navDate || fund.navDate || null;
         fund.previousNav = snap.prevNav || fund.previousNav || null;
+        fund.prevNavDate = snap.prevNavDate || fund.prevNavDate || null;
         fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
         mfDetails.push({
           scheme: fund.scheme, status: 'stale', nav: snap.nav,
@@ -784,14 +785,21 @@ async function refreshPrices(stocksOnly = false) {
         if (data?.nav && data.nav > 0) {
           const snap = loadPriceSnapshot(fund.scheme);
           let resolvedPrev = data.prevNav;
+          let resolvedPrevDate = data.prevNavDate || null;
           if (!resolvedPrev || isNaN(resolvedPrev) || resolvedPrev <= 0) {
-            resolvedPrev = (snap && snap.navDate && snap.navDate !== data.navDate) ? snap.nav
-              : (snap ? (snap.prevNav ?? null) : null);
+            if (snap && snap.navDate && snap.navDate !== data.navDate && snap.nav > 0) {
+              resolvedPrev = snap.nav;
+              resolvedPrevDate = snap.navDate;
+            } else if (snap && snap.prevNav > 0) {
+              resolvedPrev = snap.prevNav;
+              resolvedPrevDate = snap.prevNavDate || null;
+            }
           }
           if ((!resolvedPrev || isNaN(resolvedPrev) || resolvedPrev <= 0) && typeof window.resolveMfPreviousNav === 'function') {
             resolvedPrev = window.resolveMfPreviousNav(fund);
           }
           data.prevNav = resolvedPrev || null;
+          data.prevNavDate = resolvedPrevDate;
         }
 
         if (data?.nav && data.nav > 0) {
@@ -802,12 +810,13 @@ async function refreshPrices(stocksOnly = false) {
           fund.lastRefreshDate = refreshDateStr;
           fund.navDate = data.navDate || null; // the date this NAV is for (not refresh time)
           fund.previousNav = data.prevNav || null;
+          fund.prevNavDate = data.prevNavDate || null;
           fund.thisMonthGain = (fund.price - fund.basePrice) * fund.qty;
           mfDetails.push({ scheme: fund.scheme, status: 'success', nav: data.nav, prevNav: data.prevNav, navDate: data.navDate || null, error: null });
           // Persist snapshot for fallback on future failures AND as the source of
           // "previous NAV" on the next refresh (navDate is what makes that compare
           // possible — see above).
-          savePriceSnapshot(fund.scheme, { nav: data.nav, prevNav: data.prevNav, navDate: data.navDate, refreshDate: refreshDateStr });
+          savePriceSnapshot(fund.scheme, { nav: data.nav, prevNav: data.prevNav, navDate: data.navDate, prevNavDate: data.prevNavDate, refreshDate: refreshDateStr });
         } else {
           applyMfSnapshotFallback(fund, 'Invalid NAV response');
         }

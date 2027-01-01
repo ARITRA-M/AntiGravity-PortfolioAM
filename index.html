@@ -857,13 +857,19 @@
           * Partial period — current period may not be complete. pp = percentage points difference.
           Market Return = NW Change − New Investment (pure price appreciation / depreciation).
         </div>
+        <div id="periodic-baseline-note" style="display:none;font-size:0.72rem;color:#fbbf24;margin-top:0.35rem;padding:0 0.25rem"></div>
       </div>
 
       <!-- Monthly Performance Heatmap Filter Bar (Top) -->
       <div class="chart-card full-width-card heatmap-filter-card">
         <div class="chart-header">
           <h3>📅 Select Period — Click heatmap cells to filter</h3>
-          <div class="time-filters">
+          <div class="time-filters" style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <div class="seg-filter">
+              <div class="seg-thumb"></div>
+              <button id="heatmap-metric-mkt" class="subtab-btn active" onclick="switchHeatmapMetric('mkt', this)">Market Return %</button>
+              <button id="heatmap-metric-nw" class="subtab-btn" onclick="switchHeatmapMetric('nw', this)">NW Change %</button>
+            </div>
             <button class="heatmap-clear-btn" onclick="clearHeatmapSelection()">Clear Selection</button>
             <button class="heatmap-select-all-btn" onclick="selectAllHeatmap()">All Time</button>
           </div>
