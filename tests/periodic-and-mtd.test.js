@@ -422,7 +422,7 @@ test('Monthly, Quarterly, Half-Yearly, and Yearly buckets reconcile identically 
   assert.strictEqual(Number((h1.mktRet + h2.mktRet).toFixed(4)), Number(y26.mktRet.toFixed(4)));
 });
 
-test('fullOnly excludes incomplete Q/H/Y/M periods while _buildPartialComparisons compares like-to-like k-month slices', () => {
+test('fullOnly excludes incomplete Q/H/Y/M periods and Custom range bucket preserves accounting identity', () => {
   const sb = makeSandbox();
   // 2025-01-01 .. 2026-12-01 (last closed month is Nov 2026: Q4 has 2/3M, H2 has 5/6M, 2026 has 11/12M)
   const dates = [];
@@ -450,7 +450,6 @@ test('fullOnly excludes incomplete Q/H/Y/M periods while _buildPartialComparison
     extractFn(appJs, '_buildPeriodBuckets') + '\n' +
     extractFn(appJs, '_buildCustomPeriodOptions') + '\n' +
     extractFn(appJs, '_computeCustomRangeBucket') + '\n' +
-    extractFn(appJs, '_buildPartialComparisons') + '\n' +
     `transactions = []; balances = [];`,
     sb
   );
@@ -463,19 +462,6 @@ test('fullOnly excludes incomplete Q/H/Y/M periods while _buildPartialComparison
   assert.strictEqual(hFull[hFull.length - 1].label, '2026 H1', 'Full H must end at 2026 H1');
   assert.strictEqual(yFull[yFull.length - 1].label, '2025', 'Full Y must end at 2025');
 
-  // Partial section must contain live MTD + like-to-like 2M QTD, 5M HTD, 11M YTD!
-  const partials = sb._buildPartialComparisons();
-  const mtd = partials.find(c => c.kind === 'MTD');
-  const qtdPrev = partials.find(c => c.kind === 'QTD' && c.bName === '2026 Q3 (2M)');
-  const qtdLy = partials.find(c => c.kind === 'QTD' && c.bName === '2025 Q4 (2M)');
-  const htdPrev = partials.find(c => c.kind === 'HTD' && c.bName === '2026 H1 (5M)');
-  const ytdLy = partials.find(c => c.kind === 'YTD' && c.bName === '2025 (11M)');
-  assert.ok(mtd && mtd.b === null, 'Live partial month shown standalone');
-  assert.ok(qtdPrev && qtdPrev.a.monthCount === 2 && qtdPrev.b.monthCount === 2, 'QTD compares 2M vs 2M');
-  assert.ok(qtdLy && qtdLy.a.monthCount === 2 && qtdLy.b.monthCount === 2, 'QTD compares 2M vs LY 2M');
-  assert.ok(htdPrev && htdPrev.a.monthCount === 5 && htdPrev.b.monthCount === 5, 'HTD compares 5M vs 5M');
-  assert.ok(ytdLy && ytdLy.a.monthCount === 11 && ytdLy.b.monthCount === 11, 'YTD compares 11M vs 11M');
-
   // Custom range bucket identity check
   const opts = sb._buildCustomPeriodOptions();
   const range = sb._computeCustomRangeBucket(opts, 0, 5);
@@ -485,13 +471,13 @@ test('fullOnly excludes incomplete Q/H/Y/M periods while _buildPartialComparison
   assert.strictEqual(range.steps[0].index, 100);
 });
 
-test('index.html exposes Heatmap metric toggle, Custom period tab, Partial section, and tickerOf preserves REIT -RR suffix', () => {
+test('index.html exposes Heatmap metric toggle, Custom period tab, omits Partial section, and tickerOf preserves REIT -RR suffix', () => {
   assert(indexHtml.includes('id="heatmap-metric-mkt"'), 'Heatmap Market Return % toggle exists');
   assert(indexHtml.includes('id="heatmap-metric-nw"'), 'Heatmap NW Change % toggle exists');
   assert(indexHtml.includes('id="periodic-baseline-note"'), 'Periodic baseline note exists');
   assert(indexHtml.includes('data-gran="CUSTOM"'), 'Custom period tab exists');
   assert(indexHtml.includes('id="periodic-custom-controls"'), 'Custom period controls container exists');
-  assert(indexHtml.includes('id="periodic-partial-section"'), 'Dedicated Partial section exists');
+  assert(!indexHtml.includes('id="periodic-partial-section"'), 'Partial section should be removed');
   assert(!appJs.includes(".replace(/-RR$/, '') + '.NS'"), 'Must not strip -RR suffix from NSE REIT tickers');
 });
 

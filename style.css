@@ -1897,20 +1897,6 @@ tr:hover td {
   border-color: var(--accent-indigo);
   color: #fff;
 }
-.periodic-partial-subtitle {
-  font-size: 0.74rem;
-  color: var(--text-muted);
-  margin: 0.2rem 0 0;
-}
-.periodic-partial-note {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  margin-top: 0.6rem;
-  padding: 0 0.25rem;
-}
-.periodic-single-col-card {
-  flex: 0 1 360px;
-}
 
 /* Monthly Changes Tab Styles */
 .monthly-summary-grid {

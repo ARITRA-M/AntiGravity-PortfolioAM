@@ -7834,121 +7834,6 @@ function _renderCustomPeriodicView() {
   }
 }
 
-// Compute like-to-like completed-month partial comparisons (QTD, HTD, YTD) plus
-// the current unclosed live partial month — kept completely separate from full-period tabs.
-function _buildPartialComparisons() {
-  const options = _buildCustomPeriodOptions();
-  const complete = options.filter(o => !o.isPartial);
-  const livePartials = options.filter(o => o.isPartial);
-  const cards = [];
-
-  if (livePartials.length) {
-    const live = livePartials[livePartials.length - 1];
-    const bucket = _computeCustomRangeBucket(options, live.idx, live.idx);
-    cards.push({
-      kind: 'MTD',
-      title: `Partial Live Month · ${live.label}`,
-      a: bucket, aLbl: 'Live',
-      b: null, bLbl: null,
-      aName: live.label,
-    });
-  }
-
-  if (complete.length) {
-    const sliceRange = (arr, start, count) => {
-      if (start < 0 || start + count > arr.length) return null;
-      return _computeCustomRangeBucket(options, arr[start].idx, arr[start + count - 1].idx);
-    };
-
-    const specs = [
-      { kind: 'QTD', size: 3, groupOf: ym => `${ym.slice(0, 4)} Q${Math.ceil(+ym.slice(5, 7) / 3)}`, suffixOf: ym => `Q${Math.ceil(+ym.slice(5, 7) / 3)}`, prevLbl: 'Prev Q', lyLbl: 'LY Same Q' },
-      { kind: 'HTD', size: 6, groupOf: ym => `${ym.slice(0, 4)} H${+ym.slice(5, 7) <= 6 ? 1 : 2}`, suffixOf: ym => `H${+ym.slice(5, 7) <= 6 ? 1 : 2}`, prevLbl: 'Prev H', lyLbl: 'LY Same H' },
-      { kind: 'YTD', size: 12, groupOf: ym => ym.slice(0, 4), suffixOf: () => '', prevLbl: 'Prev Y', lyLbl: 'LY Same Span' },
-    ];
-
-    const lastYM = complete[complete.length - 1].ym;
-    specs.forEach(({ kind, size, groupOf, suffixOf, prevLbl, lyLbl }) => {
-      const curKey = groupOf(lastYM);
-      const curItems = complete.filter(o => groupOf(o.ym) === curKey);
-      const k = curItems.length;
-      if (k === 0 || k >= size) return; // complete period already shown in full-period tabs
-
-      // All distinct group keys in order
-      const groupMap = new Map();
-      complete.forEach(o => {
-        const gk = groupOf(o.ym);
-        if (!groupMap.has(gk)) groupMap.set(gk, []);
-        groupMap.get(gk).push(o);
-      });
-      const gKeys = [...groupMap.keys()].sort();
-      const curPos = gKeys.indexOf(curKey);
-      const curBucket = sliceRange(curItems, 0, k);
-      if (!curBucket) return;
-
-      // Same first k months of the previous period (QTD vs LQ same kM / HTD vs LH same kM)
-      if (kind !== 'YTD' && curPos > 0) {
-        const prevItems = groupMap.get(gKeys[curPos - 1]);
-        const prevBucket = sliceRange(prevItems, 0, k);
-        if (prevBucket) {
-          cards.push({
-            kind,
-            title: `${kind} (${k}/${size}M: ${curKey}) vs ${prevLbl} (first ${k}M: ${gKeys[curPos - 1]})`,
-            a: curBucket, aLbl: kind,
-            b: prevBucket, bLbl: `${prevLbl} ${k}M`,
-            aName: `${curKey} (${k}M)`,
-            bName: `${gKeys[curPos - 1]} (${k}M)`,
-          });
-        }
-      }
-
-      // Same first k months of last year's matching period
-      const curYr = +curKey.slice(0, 4);
-      const lyKey = suffixOf(lastYM) ? `${curYr - 1} ${suffixOf(lastYM)}` : `${curYr - 1}`;
-      const lyItems = groupMap.get(lyKey);
-      if (lyItems) {
-        const lyBucket = sliceRange(lyItems, 0, k);
-        if (lyBucket) {
-          cards.push({
-            kind,
-            title: `${kind} (${k}/${size}M: ${curKey}) vs ${lyLbl} (first ${k}M: ${lyKey})`,
-            a: curBucket, aLbl: kind,
-            b: lyBucket, bLbl: `${lyLbl} ${k}M`,
-            aName: `${curKey} (${k}M)`,
-            bName: `${lyKey} (${k}M)`,
-          });
-        }
-      }
-    });
-  }
-
-  return cards;
-}
-
-function renderPartialPerformanceSection() {
-  const sectionEl = document.getElementById('periodic-partial-section');
-  const cardsEl = document.getElementById('periodic-partial-comparisons');
-  const noteEl = document.getElementById('periodic-partial-note');
-  if (!sectionEl || !cardsEl) return;
-
-  const cards = _buildPartialComparisons();
-  if (!cards.length) {
-    sectionEl.style.display = 'none';
-    return;
-  }
-  sectionEl.style.display = '';
-  cardsEl.innerHTML = cards.map(c => _renderComparisonCardHTML(c.a, c.aLbl, c.b, c.bLbl, c.kind, {
-    title: c.title,
-    aName: c.aName,
-    bName: c.bName,
-  })).join('');
-  if (noteEl) {
-    const hasLive = cards.some(c => c.kind === 'MTD');
-    noteEl.textContent = hasLive
-      ? 'Historical breakup stores monthly snapshots (not daily balances), so the live partial month is shown standalone. Use the Custom tab above to compare it against any chosen period.'
-      : 'Every comparison above matches the exact same number of completed months (like-to-like).';
-  }
-}
-
 function renderPeriodicPerformance(gran) {
   _periodicGran = gran || _periodicGran;
   if (!breakupSummary) return;
@@ -7959,16 +7844,13 @@ function renderPeriodicPerformance(gran) {
   });
   syncAllSegThumbs();
 
-  // Always keep the dedicated Partial / In-Progress section up to date.
-  renderPartialPerformanceSection();
-
   const footnoteEl = document.getElementById('periodic-footnote');
   if (_periodicGran === 'CUSTOM') {
     if (footnoteEl) footnoteEl.innerHTML = 'Custom comparison lets you pair any two date ranges (totals bar chart or normalized TWR trajectory). pp = percentage points difference. Market Return = NW Change − New Investment.';
     _renderCustomPeriodicView();
     return;
   }
-  if (footnoteEl) footnoteEl.innerHTML = 'Showing <strong>completed full periods only</strong> for like-to-like comparison (in-progress partial periods appear separately below). pp = percentage points difference. Market Return = NW Change − New Investment (pure price appreciation / depreciation).';
+  if (footnoteEl) footnoteEl.innerHTML = 'Showing <strong>completed full periods only</strong> for like-to-like comparison (see Overview → MTD Performance for live partial-month returns). pp = percentage points difference. Market Return = NW Change − New Investment (pure price appreciation / depreciation).';
 
   const controlsEl = document.getElementById('periodic-custom-controls');
   if (controlsEl) controlsEl.style.display = 'none';
@@ -7976,7 +7858,7 @@ function renderPeriodicPerformance(gran) {
   const buckets = _buildPeriodBuckets(_periodicGran, { fullOnly: true });
   if (!buckets.length) {
     document.getElementById('periodic-comparisons').innerHTML =
-      '<div style="color:var(--text-muted);padding:1rem">Not enough completed full periods yet — see Partial / In-Progress Periods below.</div>';
+      '<div style="color:var(--text-muted);padding:1rem">Not enough completed full periods yet.</div>';
     if (periodicPerfChart) { periodicPerfChart.destroy(); periodicPerfChart = null; }
     return;
   }
