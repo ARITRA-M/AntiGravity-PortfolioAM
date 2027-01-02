@@ -1823,6 +1823,95 @@ tr:hover td {
 .periodic-comp-table td.trend-up { color: var(--accent-green); }
 .periodic-comp-table td.trend-down { color: var(--accent-red); }
 
+.periodic-custom-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1rem;
+  margin-top: 0.9rem;
+  padding: 0.85rem 1rem;
+  background: rgba(255,255,255,0.025);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+}
+.periodic-custom-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.periodic-custom-group-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-indigo);
+}
+.periodic-custom-range {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.periodic-custom-range span {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.periodic-custom-select {
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text-primary);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 6px;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.78rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+.periodic-custom-select:focus {
+  outline: none;
+  border-color: var(--accent-indigo);
+}
+.periodic-custom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+.periodic-preset-btn {
+  background: rgba(255,255,255,0.04);
+  color: var(--text-secondary);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 6px;
+  padding: 0.33rem 0.6rem;
+  font-size: 0.72rem;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.periodic-preset-btn:hover {
+  background: rgba(99,102,241,0.14);
+  border-color: rgba(99,102,241,0.4);
+  color: var(--text-primary);
+}
+.periodic-preset-btn.active {
+  background: rgba(99,102,241,0.22);
+  border-color: var(--accent-indigo);
+  color: #fff;
+}
+.periodic-partial-subtitle {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin: 0.2rem 0 0;
+}
+.periodic-partial-note {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-top: 0.6rem;
+  padding: 0 0.25rem;
+}
+.periodic-single-col-card {
+  flex: 0 1 360px;
+}
+
 /* Monthly Changes Tab Styles */
 .monthly-summary-grid {
   display: grid;

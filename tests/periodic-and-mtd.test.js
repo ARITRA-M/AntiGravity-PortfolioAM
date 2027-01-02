@@ -15,13 +15,24 @@ const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf
 function extractFn(src, name) {
   const start = src.indexOf(`function ${name}(`);
   if (start === -1) throw new Error(`Could not find function ${name}`);
-  const braceStart = src.indexOf('{', start);
+  // Walk past the balanced parameter list (...) before locating the body '{'
+  // so default object params like `opts = {}` don't trip brace matching.
+  let parenDepth = 0;
+  let i = src.indexOf('(', start);
+  for (; i < src.length; i++) {
+    if (src[i] === '(') parenDepth++;
+    else if (src[i] === ')') {
+      parenDepth--;
+      if (parenDepth === 0) break;
+    }
+  }
+  const braceStart = src.indexOf('{', i);
   let depth = 0;
-  for (let i = braceStart; i < src.length; i++) {
-    if (src[i] === '{') depth++;
-    else if (src[i] === '}') {
+  for (let j = braceStart; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}') {
       depth--;
-      if (depth === 0) return src.slice(start, i + 1);
+      if (depth === 0) return src.slice(start, j + 1);
     }
   }
   throw new Error(`Unclosed function ${name}`);
@@ -411,10 +422,76 @@ test('Monthly, Quarterly, Half-Yearly, and Yearly buckets reconcile identically 
   assert.strictEqual(Number((h1.mktRet + h2.mktRet).toFixed(4)), Number(y26.mktRet.toFixed(4)));
 });
 
-test('index.html exposes Heatmap metric toggle and periodic baseline note, and tickerOf preserves REIT -RR suffix', () => {
+test('fullOnly excludes incomplete Q/H/Y/M periods while _buildPartialComparisons compares like-to-like k-month slices', () => {
+  const sb = makeSandbox();
+  // 2025-01-01 .. 2026-12-01 (last closed month is Nov 2026: Q4 has 2/3M, H2 has 5/6M, 2026 has 11/12M)
+  const dates = [];
+  const nwVals = [];
+  const invVals = [];
+  for (let m = 0; m < 24; m++) {
+    const yr = 2025 + Math.floor(m / 12);
+    const mo = (m % 12) + 1;
+    dates.push(`${yr}-${String(mo).padStart(2, '0')}-01`);
+    nwVals.push(200 + m * 5);
+    invVals.push(2);
+  }
+  sb.breakupSummary = {
+    dates,
+    net_worth: { Total: { values: nwVals } },
+    new_investment: { 'Total Investment': { values: invVals } },
+  };
+  sb.portfolioSummary = { total_net_worth_lakhs: 317 };
+  sb.localDateStr = (d) => d
+    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    : '2026-12-10';
+  vm.runInContext(
+    extractFn(appJs, '_snapshotPeriodYM') + '\n' +
+    extractFn(appJs, '_patchCurrentBucketFromLedger') + '\n' +
+    extractFn(appJs, '_buildPeriodBuckets') + '\n' +
+    extractFn(appJs, '_buildCustomPeriodOptions') + '\n' +
+    extractFn(appJs, '_computeCustomRangeBucket') + '\n' +
+    extractFn(appJs, '_buildPartialComparisons') + '\n' +
+    `transactions = []; balances = [];`,
+    sb
+  );
+
+  // Full-only tabs must exclude incomplete 2026 Q4 (2/3M), 2026 H2 (5/6M), and 2026 (11/12M)
+  const qFull = sb._buildPeriodBuckets('Q', { fullOnly: true });
+  const hFull = sb._buildPeriodBuckets('H', { fullOnly: true });
+  const yFull = sb._buildPeriodBuckets('Y', { fullOnly: true });
+  assert.strictEqual(qFull[qFull.length - 1].label, '2026 Q3', 'Full Q must end at 2026 Q3');
+  assert.strictEqual(hFull[hFull.length - 1].label, '2026 H1', 'Full H must end at 2026 H1');
+  assert.strictEqual(yFull[yFull.length - 1].label, '2025', 'Full Y must end at 2025');
+
+  // Partial section must contain live MTD + like-to-like 2M QTD, 5M HTD, 11M YTD!
+  const partials = sb._buildPartialComparisons();
+  const mtd = partials.find(c => c.kind === 'MTD');
+  const qtdPrev = partials.find(c => c.kind === 'QTD' && c.bName === '2026 Q3 (2M)');
+  const qtdLy = partials.find(c => c.kind === 'QTD' && c.bName === '2025 Q4 (2M)');
+  const htdPrev = partials.find(c => c.kind === 'HTD' && c.bName === '2026 H1 (5M)');
+  const ytdLy = partials.find(c => c.kind === 'YTD' && c.bName === '2025 (11M)');
+  assert.ok(mtd && mtd.b === null, 'Live partial month shown standalone');
+  assert.ok(qtdPrev && qtdPrev.a.monthCount === 2 && qtdPrev.b.monthCount === 2, 'QTD compares 2M vs 2M');
+  assert.ok(qtdLy && qtdLy.a.monthCount === 2 && qtdLy.b.monthCount === 2, 'QTD compares 2M vs LY 2M');
+  assert.ok(htdPrev && htdPrev.a.monthCount === 5 && htdPrev.b.monthCount === 5, 'HTD compares 5M vs 5M');
+  assert.ok(ytdLy && ytdLy.a.monthCount === 11 && ytdLy.b.monthCount === 11, 'YTD compares 11M vs 11M');
+
+  // Custom range bucket identity check
+  const opts = sb._buildCustomPeriodOptions();
+  const range = sb._computeCustomRangeBucket(opts, 0, 5);
+  assert.strictEqual(range.monthCount, 6);
+  assert.strictEqual(Number((range.deltaNW - range.newInv).toFixed(4)), Number(range.mktRet.toFixed(4)));
+  assert.strictEqual(range.steps.length, 7); // Start + 6 monthly steps
+  assert.strictEqual(range.steps[0].index, 100);
+});
+
+test('index.html exposes Heatmap metric toggle, Custom period tab, Partial section, and tickerOf preserves REIT -RR suffix', () => {
   assert(indexHtml.includes('id="heatmap-metric-mkt"'), 'Heatmap Market Return % toggle exists');
   assert(indexHtml.includes('id="heatmap-metric-nw"'), 'Heatmap NW Change % toggle exists');
   assert(indexHtml.includes('id="periodic-baseline-note"'), 'Periodic baseline note exists');
+  assert(indexHtml.includes('data-gran="CUSTOM"'), 'Custom period tab exists');
+  assert(indexHtml.includes('id="periodic-custom-controls"'), 'Custom period controls container exists');
+  assert(indexHtml.includes('id="periodic-partial-section"'), 'Dedicated Partial section exists');
   assert(!appJs.includes(".replace(/-RR$/, '') + '.NS'"), 'Must not strip -RR suffix from NSE REIT tickers');
 });
 

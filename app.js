@@ -7139,12 +7139,21 @@ function _formatBucketPeriodName(b, gran) {
   return b.shortLbl || b.label || '';
 }
 
-function _buildPeriodBuckets(gran) {
+function _buildPeriodBuckets(gran, opts = {}) {
+  const fullOnly = !!(opts && opts.fullOnly);
   const dates   = breakupSummary.dates;                              // YYYY-MM-DD
   const nwVals  = breakupSummary.net_worth["Total"].values;
   const invVals = breakupSummary.new_investment["Total Investment"].values;
   const n       = dates.length;
   if (!n) return [];
+
+  const daysBetween = (a, b) => {
+    const t0 = new Date(a + 'T00:00:00').getTime();
+    const t1 = new Date(b + 'T00:00:00').getTime();
+    return (isNaN(t0) || isNaN(t1)) ? 30 : Math.round((t1 - t0) / 86400000);
+  };
+  // A closed monthly snapshot covering fewer than 25 days is an in-progress/partial close.
+  const lastSnapIsShort = n >= 2 && daysBetween(dates[n - 2], dates[n - 1]) < 25;
 
   // Map a covered YYYY-MM (from _snapshotPeriodYM) to its bucket key so that
   // M, Q, H, and Y all align identically on month-open (YYYY-MM-01) snapshots:
@@ -7160,15 +7169,12 @@ function _buildPeriodBuckets(gran) {
     if (gran === 'MAT') return null; // handled separately
     return `${yr}`;
   }
-  function bucketOf(d) {
-    return bucketOfYM(String(d || '').slice(0, 7));
-  }
 
   if (gran === 'MAT') {
-    // Rolling 12-month windows, aligned to the last data point
+    // Rolling 12-month windows, aligned to the last complete data point when fullOnly
     const buckets = [];
-    // Each bucket: ending at index i, spanning 12 months back
-    for (let e = n - 1; e >= 1; e--) {
+    const endStart = (fullOnly && lastSnapIsShort) ? n - 2 : n - 1;
+    for (let e = endStart; e >= 1; e--) {
       const endDate   = dates[e];
       const endYr     = +endDate.slice(0, 4);
       const endMo     = +endDate.slice(5, 7);
@@ -7194,10 +7200,13 @@ function _buildPeriodBuckets(gran) {
         shortLbl: effYM,
         openDate: dates[s],
         closeDate: endDate,
+        openIdx: s,
+        closeIdx: e,
         openNW, closeNW, deltaNW,
         newInv, mktRet,
         deltaNWPct:  openNW ? (deltaNW / openNW) * 100 : 0,
         mktRetPct:   openNW ? (mktRet / openNW) * 100 : 0,
+        isPartial: false,
       });
       if (buckets.length >= 8) break; // show last 8 MAT windows
     }
@@ -7209,15 +7218,18 @@ function _buildPeriodBuckets(gran) {
   for (let i = 0; i < n; i++) {
     const effYM = i > 0 ? _snapshotPeriodYM(dates[i - 1], dates[i]) : dates[0].slice(0, 7);
     const k = bucketOfYM(effYM);
-    if (!byBucket.has(k)) byBucket.set(k, { indices: [] });
+    if (!byBucket.has(k)) byBucket.set(k, { indices: [], effYMs: new Set() });
     byBucket.get(k).indices.push(i);
+    if (i > 0) byBucket.get(k).effYMs.add(effYM);
   }
 
+  const requiredMonths = { M: 1, Q: 3, H: 6, Y: 12 }[gran] || 1;
   const buckets = [];
   const keys    = [...byBucket.keys()].sort();
   for (let bi = 0; bi < keys.length; bi++) {
     const key   = keys[bi];
-    const idxs  = byBucket.get(key).indices;
+    const info  = byBucket.get(key);
+    const idxs  = info.indices;
     const closeIdx = idxs[idxs.length - 1];
 
     // Opening NW = last snapshot of previous bucket (or first snapshot of this bucket)
@@ -7236,20 +7248,32 @@ function _buildPeriodBuckets(gran) {
     const sumFrom = bi === 0 ? idxs[0] : openIdx + 1;
     for (let k = sumFrom; k <= closeIdx; k++) newInv += invVals[k];
     const mktRet  = deltaNW - newInv;
+    const monthCount = info.effYMs.size;
+    const isTrailing = bi === keys.length - 1;
+    const isShortM = gran === 'M' && isTrailing && lastSnapIsShort;
+    const isIncomplete = isTrailing && ((requiredMonths > 1 && monthCount < requiredMonths) || isShortM);
+
+    // When fullOnly is requested, keep only completed full periods in the main view.
+    if (fullOnly && isIncomplete) continue;
 
     buckets.push({
       label:    key,
       shortLbl: key,
       openDate: dates[openIdx],
       closeDate: dates[closeIdx],
+      openIdx, closeIdx,
       openNW, closeNW, deltaNW,
       newInv, mktRet,
+      monthCount,
+      coveredYMs: [...info.effYMs].sort(),
       deltaNWPct: openNW ? (deltaNW / openNW) * 100 : 0,
       mktRetPct:  openNW ? (mktRet / openNW) * 100 : 0,
-      isPartial:  idxs[idxs.length - 1] === n - 1, // last bucket may be incomplete
+      isPartial:  isIncomplete || (!fullOnly && isTrailing && (requiredMonths > 1 && monthCount < requiredMonths)),
     });
   }
-  _patchCurrentBucketFromLedger(buckets, gran, bucketOfYM);
+  if (!fullOnly) {
+    _patchCurrentBucketFromLedger(buckets, gran, bucketOfYM);
+  }
   return buckets;
 }
 
@@ -7338,7 +7362,7 @@ function _buildComparisons(buckets, gran) {
 
   // Current vs Previous period (CM vs LM / CQ vs LQ / CH vs LH / CY vs LY)
   const prevLabels = { M: 'LM', Q: 'LQ', H: 'LH', Y: 'LY', MAT: 'Prev MAT' };
-  const curLabels  = { M: 'CM', Q: 'CQ', H: 'CH', Y: 'CYTD', MAT: 'MAT' };
+  const curLabels  = { M: 'CM', Q: 'CQ', H: 'CH', Y: 'CY', MAT: 'MAT' };
   if (n >= 2) {
     pairs.push({ label: `${curLabels[gran]} vs ${prevLabels[gran]}`, a: cur, aLbl: curLabels[gran], b: buckets[n - 2], bLbl: prevLabels[gran] });
   }
@@ -7369,44 +7393,177 @@ function _buildComparisons(buckets, gran) {
   return pairs;
 }
 
-function renderPeriodicPerformance(gran) {
-  _periodicGran = gran || _periodicGran;
-  if (!breakupSummary) return;
+// Custom period comparison state
+let _customPeriodState = {
+  aFrom: null, aTo: null,
+  bFrom: null, bTo: null,
+  chartMode: 'totals', // 'totals' | 'progression'
+};
 
-  // Update toggle buttons
-  document.querySelectorAll('.periodic-gran-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.gran === _periodicGran);
-  });
-  syncAllSegThumbs();
+function _buildCustomPeriodOptions() {
+  const dates = breakupSummary?.dates || [];
+  const nwVals = breakupSummary?.net_worth?.['Total']?.values || [];
+  const invVals = breakupSummary?.new_investment?.['Total Investment']?.values || [];
+  const n = dates.length;
+  const opts = [];
+  for (let i = 1; i < n; i++) {
+    const openDate = dates[i - 1];
+    const closeDate = dates[i];
+    const ym = _snapshotPeriodYM(openDate, closeDate);
+    const openNW = nwVals[i - 1];
+    const closeNW = nwVals[i];
+    const newInv = invVals[i] || 0;
+    const deltaNW = closeNW - openNW;
+    const mktRet = deltaNW - newInv;
+    const days = Math.round((new Date(closeDate + 'T00:00:00') - new Date(openDate + 'T00:00:00')) / 86400000);
+    const isLive = i === n - 1 && days < 25;
+    const dt = new Date(ym + '-01T00:00:00');
+    const name = !isNaN(dt) ? dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : ym;
+    opts.push({
+      idx: opts.length,
+      ym,
+      label: isLive ? `${name} (Partial)` : name,
+      openDate,
+      closeDate,
+      openNW,
+      closeNW,
+      newInv,
+      deltaNW,
+      mktRet,
+      isPartial: isLive,
+    });
+  }
+  // Append unclosed live partial window after the last snapshot if applicable
+  const todayStr = localDateStr();
+  const lastColDate = n ? dates[n - 1] : '';
+  if (lastColDate && todayStr > lastColDate && typeof portfolioSummary !== 'undefined' && portfolioSummary?.total_net_worth_lakhs != null) {
+    let unbucketedRupees = 0;
+    (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
+      if (t.date > lastColDate && t.date <= todayStr) {
+        unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
+      }
+    });
+    (typeof balances !== 'undefined' ? balances : []).forEach(b => {
+      if (b.date > lastColDate && b.date <= todayStr) {
+        unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
+      }
+    });
+    const openNW = nwVals[n - 1];
+    const closeNW = portfolioSummary.total_net_worth_lakhs;
+    const newInv = unbucketedRupees / 100000;
+    const deltaNW = closeNW - openNW;
+    const mktRet = deltaNW - newInv;
+    const ym = _snapshotPeriodYM(lastColDate, todayStr);
+    const dt = new Date(todayStr.slice(0, 7) + '-01T00:00:00');
+    const name = !isNaN(dt) ? dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : ym;
+    const days = Math.max(1, Math.round((new Date(todayStr + 'T00:00:00') - new Date(lastColDate + 'T00:00:00')) / 86400000));
+    opts.push({
+      idx: opts.length,
+      ym: todayStr.slice(0, 7),
+      label: `${name} (Live · ${days}d)`,
+      openDate: lastColDate,
+      closeDate: todayStr,
+      openNW,
+      closeNW,
+      newInv,
+      deltaNW,
+      mktRet,
+      isPartial: true,
+    });
+  }
+  return opts;
+}
 
-  const buckets = _buildPeriodBuckets(_periodicGran);
-  if (!buckets.length) return;
+function _computeCustomRangeBucket(options, fromIdx, toIdx) {
+  if (!options.length) return null;
+  const f = Math.max(0, Math.min(options.length - 1, fromIdx));
+  const t = Math.max(f, Math.min(options.length - 1, toIdx));
+  const first = options[f];
+  const last = options[t];
+  const openNW = first.openNW;
+  const closeNW = last.closeNW;
+  let newInv = 0;
+  let idxLevel = 100;
+  const steps = [{ step: 0, label: 'Start', index: 100, mktRet: 0, deltaNW: 0, newInv: 0 }];
+  let isPartial = false;
+  for (let i = f; i <= t; i++) {
+    const o = options[i];
+    newInv += o.newInv;
+    if (o.isPartial) isPartial = true;
+    const base = o.openNW + o.newInv;
+    if (base > 0) idxLevel *= (o.closeNW / base);
+    steps.push({
+      step: i - f + 1,
+      label: o.label,
+      index: +idxLevel.toFixed(2),
+      mktRet: +o.mktRet.toFixed(2),
+      deltaNW: +o.deltaNW.toFixed(2),
+      newInv: +o.newInv.toFixed(2),
+    });
+  }
+  const deltaNW = closeNW - openNW;
+  const mktRet = deltaNW - newInv;
+  const spanName = f === t
+    ? first.label
+    : `${first.label.replace(/ \(.*\)/, '')} – ${last.label}`;
+  return {
+    label: spanName,
+    shortLbl: spanName,
+    openDate: first.openDate,
+    closeDate: last.closeDate,
+    openNW, closeNW, deltaNW, newInv, mktRet,
+    deltaNWPct: openNW > 0 ? (deltaNW / openNW) * 100 : 0,
+    mktRetPct: openNW > 0 ? (mktRet / openNW) * 100 : 0,
+    monthCount: t - f + 1,
+    isPartial,
+    steps,
+  };
+}
 
-  const comparisons = _buildComparisons(buckets, _periodicGran);
-
-  // ── Comparison Cards ──
-  // breakupSummary values are already in lakhs — use formatLakhs, not formatINR
+function _renderComparisonCardHTML(a, aLbl, b, bLbl, gran, opts = {}) {
   const cardsFmt = (v, isPct) => isPct
     ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
     : `${v >= 0 ? '+' : '−'}${formatLakhs(Math.abs(v))}`;
-
   const deltaClass = v => v >= 0 ? 'trend-up' : 'trend-down';
-  const bucketTitle = b => {
-    if (!b || !b.openDate || !b.closeDate) return '';
-    return `${b.label}: Open ${b.openDate} (${formatLakhs(b.openNW)}) → Close ${b.isPartial ? 'Live ' : ''}${b.closeDate} (${formatLakhs(b.closeNW)})`;
+  const bucketTitle = x => {
+    if (!x || !x.openDate || !x.closeDate) return '';
+    return `${x.label}: Open ${x.openDate} (${formatLakhs(x.openNW)}) → Close ${x.isPartial ? 'Live ' : ''}${x.closeDate} (${formatLakhs(x.closeNW)})`;
   };
+  const aName = opts.aName ?? _formatBucketPeriodName(a, gran);
+  const aSpan = (a.openDate && a.closeDate) ? `${_formatBucketDateShort(a.openDate)} – ${_formatBucketDateShort(a.closeDate)}` : '';
 
-  const compHTML = comparisons.map(({ label, a, aLbl, b, bLbl }) => {
-    const nwDelta   = a.deltaNWPct - b.deltaNWPct;
-    const mktDelta  = a.mktRetPct  - b.mktRetPct;
-    const invDelta  = a.newInv     - b.newInv;
-    const aName = _formatBucketPeriodName(a, _periodicGran);
-    const bName = _formatBucketPeriodName(b, _periodicGran);
-    const aSpan = (a.openDate && a.closeDate) ? `${_formatBucketDateShort(a.openDate)} – ${_formatBucketDateShort(a.closeDate)}` : '';
-    const bSpan = (b.openDate && b.closeDate) ? `${_formatBucketDateShort(b.openDate)} – ${_formatBucketDateShort(b.closeDate)}` : '';
+  if (!b) {
     return `
+    <div class="periodic-comp-card periodic-single-col-card">
+      <div class="periodic-comp-title">${escapeHtml(opts.title || `${aLbl}${a.isPartial ? '*' : ''} (${aName})`)}</div>
+      <table class="periodic-comp-table">
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th title="${escapeAttr(bucketTitle(a))}">${aLbl}${a.isPartial ? '*' : ''} · ${escapeHtml(aName)}${aSpan ? `<div class="periodic-th-span">${escapeHtml(aSpan)}</div>` : ''}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>NW Change</td><td class="${deltaClass(a.deltaNW)}">${cardsFmt(a.deltaNW, false)}</td></tr>
+          <tr><td>NW Change %</td><td class="${deltaClass(a.deltaNWPct)}">${cardsFmt(a.deltaNWPct, true)}</td></tr>
+          <tr><td>Market Return</td><td class="${deltaClass(a.mktRet)}">${cardsFmt(a.mktRet, false)}</td></tr>
+          <tr><td>Market Return %</td><td class="${deltaClass(a.mktRetPct)}">${cardsFmt(a.mktRetPct, true)}</td></tr>
+          <tr><td>New Investment</td><td>${formatLakhs(a.newInv)}</td></tr>
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  const bName = opts.bName ?? _formatBucketPeriodName(b, gran);
+  const bSpan = (b.openDate && b.closeDate) ? `${_formatBucketDateShort(b.openDate)} – ${_formatBucketDateShort(b.closeDate)}` : '';
+  const nwDelta = a.deltaNWPct - b.deltaNWPct;
+  const mktDelta = a.mktRetPct - b.mktRetPct;
+  const invDelta = a.newInv - b.newInv;
+  const title = opts.title || `${aLbl}${a.isPartial ? '*' : ''} (${aName}) vs ${bLbl}${b.isPartial ? '*' : ''} (${bName})`;
+
+  return `
     <div class="periodic-comp-card">
-      <div class="periodic-comp-title">${aLbl}${a.isPartial ? '*' : ''} (${escapeHtml(aName)}) vs ${bLbl}${b.isPartial ? '*' : ''} (${escapeHtml(bName)})</div>
+      <div class="periodic-comp-title">${escapeHtml(title)}</div>
       <table class="periodic-comp-table">
         <thead>
           <tr>
@@ -7450,25 +7607,396 @@ function renderPeriodicPerformance(gran) {
         </tbody>
       </table>
     </div>`;
-  }).join('');
+}
+
+function _ensureCustomPeriodDefaults(options) {
+  const n = options.length;
+  if (!n) return;
+  const lastCompleteIdx = options[n - 1].isPartial && n >= 2 ? n - 2 : n - 1;
+  if (_customPeriodState.aFrom == null || _customPeriodState.aTo == null ||
+      _customPeriodState.aFrom >= n || _customPeriodState.aTo >= n) {
+    _customPeriodState.aFrom = lastCompleteIdx;
+    _customPeriodState.aTo = lastCompleteIdx;
+  }
+  if (_customPeriodState.bFrom == null || _customPeriodState.bTo == null ||
+      _customPeriodState.bFrom >= n || _customPeriodState.bTo >= n) {
+    const lyIdx = Math.max(0, lastCompleteIdx - 12);
+    const fallback = Math.max(0, lastCompleteIdx - 1);
+    _customPeriodState.bFrom = lastCompleteIdx >= 12 ? lyIdx : fallback;
+    _customPeriodState.bTo = _customPeriodState.bFrom;
+  }
+}
+
+function onCustomPeriodChange(field, val) {
+  const options = _buildCustomPeriodOptions();
+  const idx = parseInt(val, 10);
+  if (isNaN(idx)) return;
+  _customPeriodState[field] = Math.max(0, Math.min(options.length - 1, idx));
+  if (_customPeriodState.aFrom > _customPeriodState.aTo) {
+    if (field === 'aFrom') _customPeriodState.aTo = _customPeriodState.aFrom;
+    else _customPeriodState.aFrom = _customPeriodState.aTo;
+  }
+  if (_customPeriodState.bFrom > _customPeriodState.bTo) {
+    if (field === 'bFrom') _customPeriodState.bTo = _customPeriodState.bFrom;
+    else _customPeriodState.bFrom = _customPeriodState.bTo;
+  }
+  _renderCustomPeriodicView();
+}
+
+function applyCustomPreset(preset) {
+  const options = _buildCustomPeriodOptions();
+  if (!options.length) return;
+  _ensureCustomPeriodDefaults(options);
+  const span = _customPeriodState.aTo - _customPeriodState.aFrom + 1;
+  if (preset === 'prev') {
+    const bTo = Math.max(0, _customPeriodState.aFrom - 1);
+    const bFrom = Math.max(0, bTo - span + 1);
+    _customPeriodState.bFrom = bFrom;
+    _customPeriodState.bTo = bTo;
+  } else if (preset === 'ly') {
+    const bFrom = Math.max(0, _customPeriodState.aFrom - 12);
+    const bTo = Math.max(bFrom, Math.min(options.length - 1, _customPeriodState.aTo - 12));
+    _customPeriodState.bFrom = bFrom;
+    _customPeriodState.bTo = bTo;
+  } else if (preset === 'swap') {
+    const { aFrom, aTo, bFrom, bTo } = _customPeriodState;
+    _customPeriodState.aFrom = bFrom; _customPeriodState.aTo = bTo;
+    _customPeriodState.bFrom = aFrom; _customPeriodState.bTo = aTo;
+  } else if (preset === 'totals' || preset === 'progression') {
+    _customPeriodState.chartMode = preset;
+  }
+  _renderCustomPeriodicView();
+}
+
+function _renderCustomPeriodicView() {
+  const controlsEl = document.getElementById('periodic-custom-controls');
+  const compEl = document.getElementById('periodic-comparisons');
+  const noteEl = document.getElementById('periodic-baseline-note');
+  const canvasEl = document.getElementById('periodic-perf-chart');
+  if (!compEl || !canvasEl) return;
+
+  const options = _buildCustomPeriodOptions();
+  if (!options.length) {
+    compEl.innerHTML = '<div style="color:var(--text-muted);padding:1rem">Not enough data for custom comparison</div>';
+    return;
+  }
+  _ensureCustomPeriodDefaults(options);
+
+  const mkOpts = (selectedIdx) => options.map(o =>
+    `<option value="${o.idx}"${o.idx === selectedIdx ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
+  ).join('');
+
+  if (controlsEl) {
+    controlsEl.style.display = 'flex';
+    controlsEl.innerHTML = `
+      <div class="periodic-custom-group">
+        <div class="periodic-custom-group-label">Period A (Current)</div>
+        <div class="periodic-custom-range">
+          <select id="custom-a-from" class="periodic-custom-select" onchange="onCustomPeriodChange('aFrom', this.value)">${mkOpts(_customPeriodState.aFrom)}</select>
+          <span>to</span>
+          <select id="custom-a-to" class="periodic-custom-select" onchange="onCustomPeriodChange('aTo', this.value)">${mkOpts(_customPeriodState.aTo)}</select>
+        </div>
+      </div>
+      <div class="periodic-custom-group">
+        <div class="periodic-custom-group-label">Period B (Comparison)</div>
+        <div class="periodic-custom-range">
+          <select id="custom-b-from" class="periodic-custom-select" onchange="onCustomPeriodChange('bFrom', this.value)">${mkOpts(_customPeriodState.bFrom)}</select>
+          <span>to</span>
+          <select id="custom-b-to" class="periodic-custom-select" onchange="onCustomPeriodChange('bTo', this.value)">${mkOpts(_customPeriodState.bTo)}</select>
+        </div>
+      </div>
+      <div class="periodic-custom-actions">
+        <button type="button" class="periodic-preset-btn" onclick="applyCustomPreset('prev')">Prev Equal Span</button>
+        <button type="button" class="periodic-preset-btn" onclick="applyCustomPreset('ly')">Same Span LY</button>
+        <button type="button" class="periodic-preset-btn" onclick="applyCustomPreset('swap')">Swap A ↔ B</button>
+        <button type="button" class="periodic-preset-btn${_customPeriodState.chartMode === 'totals' ? ' active' : ''}" onclick="applyCustomPreset('totals')">Chart: Totals</button>
+        <button type="button" class="periodic-preset-btn${_customPeriodState.chartMode === 'progression' ? ' active' : ''}" onclick="applyCustomPreset('progression')">Chart: Trajectory</button>
+      </div>
+    `;
+  }
+
+  const bucketA = _computeCustomRangeBucket(options, _customPeriodState.aFrom, _customPeriodState.aTo);
+  const bucketB = _computeCustomRangeBucket(options, _customPeriodState.bFrom, _customPeriodState.bTo);
+  compEl.innerHTML = _renderComparisonCardHTML(bucketA, 'A', bucketB, 'B', 'CUSTOM', {
+    aName: bucketA.label,
+    bName: bucketB.label,
+    title: `Period A (${bucketA.label}) vs Period B (${bucketB.label})`,
+  });
+
+  if (noteEl) {
+    if (bucketA.monthCount !== bucketB.monthCount) {
+      noteEl.textContent = `Note: Period A spans ${bucketA.monthCount} month(s) while Period B spans ${bucketB.monthCount} month(s). Click "Prev Equal Span" or "Same Span LY" for a like-to-like comparison.`;
+      noteEl.style.display = 'block';
+    } else {
+      noteEl.textContent = '';
+      noteEl.style.display = 'none';
+    }
+  }
+
+  const ctx = canvasEl.getContext('2d');
+  if (periodicPerfChart) periodicPerfChart.destroy();
+
+  if (_customPeriodState.chartMode === 'progression') {
+    const maxSteps = Math.max(bucketA.steps.length, bucketB.steps.length);
+    const labels = Array.from({ length: maxSteps }, (_, i) => i === 0 ? 'Start' : `M${i}`);
+    const dataA = labels.map((_, i) => bucketA.steps[i]?.index ?? null);
+    const dataB = labels.map((_, i) => bucketB.steps[i]?.index ?? null);
+    periodicPerfChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: `A: ${bucketA.label} (TWR, Start=100)`,
+            data: dataA,
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16,185,129,0.12)',
+            borderWidth: 2.5,
+            fill: false,
+            tension: 0.25,
+            pointRadius: 3.5,
+          },
+          {
+            label: `B: ${bucketB.label} (TWR, Start=100)`,
+            data: dataB,
+            borderColor: '#6366f1',
+            backgroundColor: 'rgba(99,102,241,0.12)',
+            borderWidth: 2,
+            borderDash: [6, 4],
+            fill: false,
+            tension: 0.25,
+            pointRadius: 3.5,
+          },
+        ],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { color: '#9ca3af', boxWidth: 14, usePointStyle: true, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: c => {
+                if (c.parsed.y == null) return null;
+                const ret = c.parsed.y - 100;
+                return ` ${c.dataset.label}: ${c.parsed.y.toFixed(2)} (${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%)`;
+              },
+            },
+          },
+        },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: '#9ca3af' } },
+          y: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#9ca3af', callback: v => v.toFixed(0) } },
+        },
+      },
+    });
+  } else {
+    const labels = [`A: ${bucketA.label}`, `B: ${bucketB.label}`];
+    const newInvL = [+bucketA.newInv.toFixed(2), +bucketB.newInv.toFixed(2)];
+    const mktRet = [+bucketA.mktRet.toFixed(2), +bucketB.mktRet.toFixed(2)];
+    const nwChange = [+bucketA.deltaNW.toFixed(2), +bucketB.deltaNW.toFixed(2)];
+    periodicPerfChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          { label: 'New Investment (₹ L)', data: newInvL, stack: 'nw',
+            backgroundColor: 'rgba(99,102,241,0.75)', borderColor: '#6366f1', borderWidth: 1,
+            categoryPercentage: 0.45, barPercentage: 0.85, order: 2 },
+          { label: 'Returns (₹ L)', data: mktRet, stack: 'nw',
+            backgroundColor: (c) => (c.raw >= 0 ? 'rgba(16,185,129,0.8)' : 'rgba(239,68,68,0.9)'),
+            borderColor: (c) => (c.raw >= 0 ? '#10b981' : '#ef4444'), borderWidth: 1,
+            categoryPercentage: 0.45, barPercentage: 0.85, order: 2 },
+          { label: 'Net NW Change (₹ L)', data: nwChange, type: 'line',
+            borderColor: '#e5e7eb', backgroundColor: '#e5e7eb', borderWidth: 0,
+            showLine: false, pointRadius: 6, pointStyle: 'rectRot', pointBackgroundColor: '#e5e7eb', order: 1 },
+        ],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { color: '#9ca3af', boxWidth: 14, usePointStyle: true, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: c => ` ${c.dataset.label}: ${c.parsed.y >= 0 ? '+' : '−'}₹${Math.abs(c.parsed.y).toFixed(2)} L`,
+            },
+          },
+        },
+        scales: {
+          x: { stacked: true, grid: { display: false }, ticks: { color: '#e5e7eb', font: { size: 12, weight: '600' } } },
+          y: { stacked: true, grid: { color: 'rgba(255,255,255,0.04)' },
+               border: { color: 'rgba(255,255,255,0.25)' },
+               ticks: { color: '#9ca3af', callback: v => '₹' + v.toFixed(1) + 'L' } },
+        },
+      },
+    });
+  }
+}
+
+// Compute like-to-like completed-month partial comparisons (QTD, HTD, YTD) plus
+// the current unclosed live partial month — kept completely separate from full-period tabs.
+function _buildPartialComparisons() {
+  const options = _buildCustomPeriodOptions();
+  const complete = options.filter(o => !o.isPartial);
+  const livePartials = options.filter(o => o.isPartial);
+  const cards = [];
+
+  if (livePartials.length) {
+    const live = livePartials[livePartials.length - 1];
+    const bucket = _computeCustomRangeBucket(options, live.idx, live.idx);
+    cards.push({
+      kind: 'MTD',
+      title: `Partial Live Month · ${live.label}`,
+      a: bucket, aLbl: 'Live',
+      b: null, bLbl: null,
+      aName: live.label,
+    });
+  }
+
+  if (complete.length) {
+    const sliceRange = (arr, start, count) => {
+      if (start < 0 || start + count > arr.length) return null;
+      return _computeCustomRangeBucket(options, arr[start].idx, arr[start + count - 1].idx);
+    };
+
+    const specs = [
+      { kind: 'QTD', size: 3, groupOf: ym => `${ym.slice(0, 4)} Q${Math.ceil(+ym.slice(5, 7) / 3)}`, suffixOf: ym => `Q${Math.ceil(+ym.slice(5, 7) / 3)}`, prevLbl: 'Prev Q', lyLbl: 'LY Same Q' },
+      { kind: 'HTD', size: 6, groupOf: ym => `${ym.slice(0, 4)} H${+ym.slice(5, 7) <= 6 ? 1 : 2}`, suffixOf: ym => `H${+ym.slice(5, 7) <= 6 ? 1 : 2}`, prevLbl: 'Prev H', lyLbl: 'LY Same H' },
+      { kind: 'YTD', size: 12, groupOf: ym => ym.slice(0, 4), suffixOf: () => '', prevLbl: 'Prev Y', lyLbl: 'LY Same Span' },
+    ];
+
+    const lastYM = complete[complete.length - 1].ym;
+    specs.forEach(({ kind, size, groupOf, suffixOf, prevLbl, lyLbl }) => {
+      const curKey = groupOf(lastYM);
+      const curItems = complete.filter(o => groupOf(o.ym) === curKey);
+      const k = curItems.length;
+      if (k === 0 || k >= size) return; // complete period already shown in full-period tabs
+
+      // All distinct group keys in order
+      const groupMap = new Map();
+      complete.forEach(o => {
+        const gk = groupOf(o.ym);
+        if (!groupMap.has(gk)) groupMap.set(gk, []);
+        groupMap.get(gk).push(o);
+      });
+      const gKeys = [...groupMap.keys()].sort();
+      const curPos = gKeys.indexOf(curKey);
+      const curBucket = sliceRange(curItems, 0, k);
+      if (!curBucket) return;
+
+      // Same first k months of the previous period (QTD vs LQ same kM / HTD vs LH same kM)
+      if (kind !== 'YTD' && curPos > 0) {
+        const prevItems = groupMap.get(gKeys[curPos - 1]);
+        const prevBucket = sliceRange(prevItems, 0, k);
+        if (prevBucket) {
+          cards.push({
+            kind,
+            title: `${kind} (${k}/${size}M: ${curKey}) vs ${prevLbl} (first ${k}M: ${gKeys[curPos - 1]})`,
+            a: curBucket, aLbl: kind,
+            b: prevBucket, bLbl: `${prevLbl} ${k}M`,
+            aName: `${curKey} (${k}M)`,
+            bName: `${gKeys[curPos - 1]} (${k}M)`,
+          });
+        }
+      }
+
+      // Same first k months of last year's matching period
+      const curYr = +curKey.slice(0, 4);
+      const lyKey = suffixOf(lastYM) ? `${curYr - 1} ${suffixOf(lastYM)}` : `${curYr - 1}`;
+      const lyItems = groupMap.get(lyKey);
+      if (lyItems) {
+        const lyBucket = sliceRange(lyItems, 0, k);
+        if (lyBucket) {
+          cards.push({
+            kind,
+            title: `${kind} (${k}/${size}M: ${curKey}) vs ${lyLbl} (first ${k}M: ${lyKey})`,
+            a: curBucket, aLbl: kind,
+            b: lyBucket, bLbl: `${lyLbl} ${k}M`,
+            aName: `${curKey} (${k}M)`,
+            bName: `${lyKey} (${k}M)`,
+          });
+        }
+      }
+    });
+  }
+
+  return cards;
+}
+
+function renderPartialPerformanceSection() {
+  const sectionEl = document.getElementById('periodic-partial-section');
+  const cardsEl = document.getElementById('periodic-partial-comparisons');
+  const noteEl = document.getElementById('periodic-partial-note');
+  if (!sectionEl || !cardsEl) return;
+
+  const cards = _buildPartialComparisons();
+  if (!cards.length) {
+    sectionEl.style.display = 'none';
+    return;
+  }
+  sectionEl.style.display = '';
+  cardsEl.innerHTML = cards.map(c => _renderComparisonCardHTML(c.a, c.aLbl, c.b, c.bLbl, c.kind, {
+    title: c.title,
+    aName: c.aName,
+    bName: c.bName,
+  })).join('');
+  if (noteEl) {
+    const hasLive = cards.some(c => c.kind === 'MTD');
+    noteEl.textContent = hasLive
+      ? 'Historical breakup stores monthly snapshots (not daily balances), so the live partial month is shown standalone. Use the Custom tab above to compare it against any chosen period.'
+      : 'Every comparison above matches the exact same number of completed months (like-to-like).';
+  }
+}
+
+function renderPeriodicPerformance(gran) {
+  _periodicGran = gran || _periodicGran;
+  if (!breakupSummary) return;
+
+  // Update toggle buttons
+  document.querySelectorAll('.periodic-gran-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.gran === _periodicGran);
+  });
+  syncAllSegThumbs();
+
+  // Always keep the dedicated Partial / In-Progress section up to date.
+  renderPartialPerformanceSection();
+
+  const footnoteEl = document.getElementById('periodic-footnote');
+  if (_periodicGran === 'CUSTOM') {
+    if (footnoteEl) footnoteEl.innerHTML = 'Custom comparison lets you pair any two date ranges (totals bar chart or normalized TWR trajectory). pp = percentage points difference. Market Return = NW Change − New Investment.';
+    _renderCustomPeriodicView();
+    return;
+  }
+  if (footnoteEl) footnoteEl.innerHTML = 'Showing <strong>completed full periods only</strong> for like-to-like comparison (in-progress partial periods appear separately below). pp = percentage points difference. Market Return = NW Change − New Investment (pure price appreciation / depreciation).';
+
+  const controlsEl = document.getElementById('periodic-custom-controls');
+  if (controlsEl) controlsEl.style.display = 'none';
+
+  const buckets = _buildPeriodBuckets(_periodicGran, { fullOnly: true });
+  if (!buckets.length) {
+    document.getElementById('periodic-comparisons').innerHTML =
+      '<div style="color:var(--text-muted);padding:1rem">Not enough completed full periods yet — see Partial / In-Progress Periods below.</div>';
+    if (periodicPerfChart) { periodicPerfChart.destroy(); periodicPerfChart = null; }
+    return;
+  }
+
+  const comparisons = _buildComparisons(buckets, _periodicGran);
+
+  const compHTML = comparisons.map(({ a, aLbl, b, bLbl }) =>
+    _renderComparisonCardHTML(a, aLbl, b, bLbl, _periodicGran)
+  ).join('');
 
   document.getElementById('periodic-comparisons').innerHTML = compHTML ||
-    '<div style="color:var(--text-muted);padding:1rem">Not enough data for comparison</div>';
+    '<div style="color:var(--text-muted);padding:1rem">Not enough completed periods for comparison</div>';
 
-  // Surface a concise note when the current monthly bucket opens on a mid-month
-  // snapshot (not the prior month-end), explaining why CM* can differ from daily/MTD returns.
+  // Surface a concise note for Monthly explaining Net Worth vs Overview Daily/MTD scope.
   const noteEl = document.getElementById('periodic-baseline-note');
   if (noteEl) {
     const curB = buckets[buckets.length - 1];
     let msg = '';
-    if (_periodicGran === 'M' && curB && curB.isPartial && curB.openDate) {
-      const openMonthEnd = (typeof _endOfMonthStr === 'function') ? _endOfMonthStr(curB.openDate) : '';
-      const openIsMidMonth = openMonthEnd && curB.openDate < openMonthEnd && !curB.openDate.endsWith('-01');
-      if (openIsMidMonth) {
-        msg = `Note: ${curB.label}* is measured vs the ${curB.openDate} snapshot (not month-end ${openMonthEnd}), so it includes moves after ${curB.openDate} plus non-equity assets (Gold, PF, PPF, NPS, Loan, etc.).`;
-      } else {
-        msg = `Note: ${curB.label}* tracks total Net Worth (incl. Gold, PF, PPF, NPS, Bonds, Cash, Crypto, Real Estate & Loan) since ${curB.openDate} (${formatLakhs(curB.openNW)}). Overview Daily/MTD tracks Stocks + MFs only.`;
-      }
+    if (_periodicGran === 'M' && curB && curB.openDate) {
+      msg = `Note: Periodic Performance tracks total Net Worth (incl. Gold, PF, PPF, NPS, Bonds, Cash, Crypto, Real Estate & Loan). Latest completed month: ${_formatBucketPeriodName(curB, 'M')} (${curB.openDate} → ${curB.closeDate}).`;
     }
     noteEl.textContent = msg;
     noteEl.style.display = msg ? 'block' : 'none';
