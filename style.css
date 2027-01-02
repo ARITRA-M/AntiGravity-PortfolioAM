@@ -1793,6 +1793,17 @@ tr:hover td {
   border-bottom: 1px solid rgba(255,255,255,0.06);
   white-space: nowrap;
   text-align: right;
+  vertical-align: top;
+}
+.periodic-th-span {
+  font-size: 0.64rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-muted);
+  opacity: 0.85;
+  margin-top: 0.15rem;
+  white-space: nowrap;
 }
 .periodic-comp-table th:first-child { text-align: left; }
 

@@ -338,6 +338,7 @@ test('MAT (12M) bucket spans exactly 12 months even with 1st-of-month date forma
   };
   vm.runInContext(
     extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(appJs, '_snapshotPeriodYM') + '\n' +
     extractFn(appJs, '_patchCurrentBucketFromLedger') + '\n' +
     extractFn(appJs, '_buildPeriodBuckets'),
     sb
@@ -347,6 +348,67 @@ test('MAT (12M) bucket spans exactly 12 months even with 1st-of-month date forma
   // Ending 2026-12-01 -> must open at 2025-12-01 (12 months), NOT 2025-11-01 (13 months)!
   assert.strictEqual(latest.closeDate, '2026-12-01');
   assert.strictEqual(latest.openDate, '2025-12-01');
+});
+
+test('Monthly, Quarterly, Half-Yearly, and Yearly buckets reconcile identically on month-open snapshots', () => {
+  const sb = makeSandbox();
+  // 2026-01-01 .. 2026-12-01 plus live 2027-01-02 (no Dec 31 close yet)
+  const dates = [
+    '2025-12-01',
+    '2026-01-01', '2026-02-01', '2026-03-01', '2026-04-01', '2026-05-01', '2026-06-01',
+    '2026-07-01', '2026-08-01', '2026-09-01', '2026-10-01', '2026-11-01', '2026-12-01',
+  ];
+  const nwVals  = [338, 340, 336, 334, 331, 358, 367, 369, 368, 387, 378, 374, 390];
+  const invVals = [  1,   1,   1,   1,  12,   1,   1,   5,  -3,  11,   0.5, 2,   2.8];
+  sb.breakupSummary = {
+    dates,
+    net_worth: { Total: { values: nwVals } },
+    new_investment: { 'Total Investment': { values: invVals } },
+  };
+  sb.portfolioSummary = { total_net_worth_lakhs: 387.5 };
+  vm.runInContext(
+    extractFn(ledgerJs, 'localDateStr') + '\n' +
+    extractFn(appJs, '_snapshotPeriodYM') + '\n' +
+    extractFn(appJs, '_patchCurrentBucketFromLedger') + '\n' +
+    extractFn(appJs, '_buildPeriodBuckets') + '\n' +
+    `transactions = [{ date: '2026-12-10', type: 'buy', amount: 150000 }]; balances = [];`,
+    sb
+  );
+
+  // Pin localDateStr() to 2027-01-02 (no arguments) for deterministic test behavior
+  sb.localDateStr = (d) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '2027-01-02';
+
+  const M = sb._buildPeriodBuckets('M');
+  const Q = sb._buildPeriodBuckets('Q');
+  const H = sb._buildPeriodBuckets('H');
+  const Y = sb._buildPeriodBuckets('Y');
+
+  const byLbl = (arr, lbl) => arr.find(b => b.label === lbl);
+  const sum = (arr, f) => arr.reduce((s, x) => s + x[f], 0);
+
+  const q4 = byLbl(Q, '2026 Q4');
+  const h2 = byLbl(H, '2026 H2');
+  const h1 = byLbl(H, '2026 H1');
+  const y26 = byLbl(Y, '2026');
+  const dec = byLbl(M, '2026-12');
+  assert.ok(dec && q4 && h2 && h1 && y26, 'All 2026 buckets must exist (including live Dec 2026)');
+  assert.ok(!byLbl(H, '2027 H1'), 'Dec 2026 live must NOT create a bogus 2027 H1 bucket');
+  assert.ok(!byLbl(Q, '2027 Q1'), 'Dec 2026 live must NOT create a bogus 2027 Q1 bucket');
+  assert.ok(!byLbl(Y, '2027'), 'Dec 2026 live must NOT create a bogus 2027 bucket');
+
+  const q4Months = ['2026-10', '2026-11', '2026-12'].map(k => byLbl(M, k));
+  assert.strictEqual(Number(sum(q4Months, 'deltaNW').toFixed(4)), Number(q4.deltaNW.toFixed(4)));
+  assert.strictEqual(Number(sum(q4Months, 'newInv').toFixed(4)), Number(q4.newInv.toFixed(4)));
+  assert.strictEqual(Number(sum(q4Months, 'mktRet').toFixed(4)), Number(q4.mktRet.toFixed(4)));
+
+  const h2Quarters = ['2026 Q3', '2026 Q4'].map(k => byLbl(Q, k));
+  assert.strictEqual(Number(sum(h2Quarters, 'deltaNW').toFixed(4)), Number(h2.deltaNW.toFixed(4)));
+  assert.strictEqual(Number(sum(h2Quarters, 'newInv').toFixed(4)), Number(h2.newInv.toFixed(4)));
+  assert.strictEqual(Number(sum(h2Quarters, 'mktRet').toFixed(4)), Number(h2.mktRet.toFixed(4)));
+
+  assert.strictEqual(Number((h1.deltaNW + h2.deltaNW).toFixed(4)), Number(y26.deltaNW.toFixed(4)));
+  assert.strictEqual(Number((h1.newInv + h2.newInv).toFixed(4)), Number(y26.newInv.toFixed(4)));
+  assert.strictEqual(Number((h1.mktRet + h2.mktRet).toFixed(4)), Number(y26.mktRet.toFixed(4)));
 });
 
 test('index.html exposes Heatmap metric toggle and periodic baseline note, and tickerOf preserves REIT -RR suffix', () => {

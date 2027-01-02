@@ -7117,6 +7117,28 @@ function _snapshotPeriodYM(openDate, closeDate) {
   return `${mid.getFullYear()}-${String(mid.getMonth() + 1).padStart(2, '0')}`;
 }
 
+function _formatBucketDateShort(d) {
+  if (!d) return '';
+  const dt = new Date(d + 'T00:00:00');
+  if (isNaN(dt)) return String(d);
+  return dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
+}
+
+function _formatBucketPeriodName(b, gran) {
+  if (!b) return '';
+  if (gran === 'M') {
+    const ym = /^\d{4}-\d{2}$/.test(b.shortLbl) ? b.shortLbl : (b.label || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(ym)) {
+      const dt = new Date(ym + '-01T00:00:00');
+      if (!isNaN(dt)) return dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    }
+  }
+  if (gran === 'MAT' && b.openDate && b.closeDate) {
+    return `${formatDateString(b.openDate)} – ${formatDateString(b.closeDate)}`;
+  }
+  return b.shortLbl || b.label || '';
+}
+
 function _buildPeriodBuckets(gran) {
   const dates   = breakupSummary.dates;                              // YYYY-MM-DD
   const nwVals  = breakupSummary.net_worth["Total"].values;
@@ -7124,16 +7146,22 @@ function _buildPeriodBuckets(gran) {
   const n       = dates.length;
   if (!n) return [];
 
-  // Return the bucket key for a given date string
-  function bucketOf(d) {
-    const yr = +d.slice(0, 4);
-    const mo = +d.slice(5, 7);   // 1-12
-    if (gran === 'M')   return d.slice(0, 7); // YYYY-MM (one bucket per month)
+  // Map a covered YYYY-MM (from _snapshotPeriodYM) to its bucket key so that
+  // M, Q, H, and Y all align identically on month-open (YYYY-MM-01) snapshots:
+  //   2026-06-01 → 2026-07-01 (Jun 2026) belongs to 2026 Q2 / 2026 H1 / 2026
+  //   2026-12-01 → 2027-01-01 (Dec 2026) belongs to 2026 Q4 / 2026 H2 / 2026
+  function bucketOfYM(ym) {
+    const yr = +ym.slice(0, 4);
+    const mo = +ym.slice(5, 7);   // 1-12
+    if (gran === 'M')   return ym;
     if (gran === 'Q')   return `${yr} Q${Math.ceil(mo / 3)}`;
     if (gran === 'H')   return `${yr} H${mo <= 6 ? 1 : 2}`;
     if (gran === 'Y')   return `${yr}`;
     if (gran === 'MAT') return null; // handled separately
     return `${yr}`;
+  }
+  function bucketOf(d) {
+    return bucketOfYM(String(d || '').slice(0, 7));
   }
 
   if (gran === 'MAT') {
@@ -7160,9 +7188,10 @@ function _buildPeriodBuckets(gran) {
       let   newInv    = 0;
       for (let k = s + 1; k <= e; k++) newInv += invVals[k];
       const mktRet    = deltaNW - newInv;
+      const effYM = _snapshotPeriodYM(dates[e - 1], endDate);
       buckets.unshift({
-        label:    `MAT ${endDate.slice(0, 7)}`,
-        shortLbl: endDate.slice(0, 7),
+        label:    `MAT ${effYM}`,
+        shortLbl: effYM,
         openDate: dates[s],
         closeDate: endDate,
         openNW, closeNW, deltaNW,
@@ -7175,10 +7204,11 @@ function _buildPeriodBuckets(gran) {
     return buckets;
   }
 
-  // Group indices by bucket key (keep last index per bucket as "close")
+  // Group indices by each snapshot's true covered-month bucket key (keep last index as "close").
   const byBucket = new Map();
   for (let i = 0; i < n; i++) {
-    const k = bucketOf(dates[i]);
+    const effYM = i > 0 ? _snapshotPeriodYM(dates[i - 1], dates[i]) : dates[0].slice(0, 7);
+    const k = bucketOfYM(effYM);
     if (!byBucket.has(k)) byBucket.set(k, { indices: [] });
     byBucket.get(k).indices.push(i);
   }
@@ -7209,7 +7239,7 @@ function _buildPeriodBuckets(gran) {
 
     buckets.push({
       label:    key,
-      shortLbl: gran === 'M' && bi > 0 ? _snapshotPeriodYM(dates[openIdx], dates[closeIdx]) : key,
+      shortLbl: key,
       openDate: dates[openIdx],
       closeDate: dates[closeIdx],
       openNW, closeNW, deltaNW,
@@ -7219,7 +7249,7 @@ function _buildPeriodBuckets(gran) {
       isPartial:  idxs[idxs.length - 1] === n - 1, // last bucket may be incomplete
     });
   }
-  _patchCurrentBucketFromLedger(buckets, gran, bucketOf);
+  _patchCurrentBucketFromLedger(buckets, gran, bucketOfYM);
   return buckets;
 }
 
@@ -7233,32 +7263,65 @@ function _patchCurrentBucketFromLedger(buckets, gran, bucketOf) {
   const today = new Date();
   const todayStr = localDateStr(today);
   const last = buckets[buckets.length - 1];
-  if (bucketOf(todayStr) !== last.label) return; // last bucket isn't "now" — leave it alone
 
   const dates = breakupSummary.dates;
   const lastColDate = dates.length ? dates[dates.length - 1] : '';
+  const nwVals = breakupSummary.net_worth?.['Total']?.values || [];
+  const lastColNW = nwVals.length ? nwVals[nwVals.length - 1] : last.closeNW;
+  if (!lastColDate || lastColDate > todayStr) return;
+
+  // Determine which period the live window (lastColDate → todayStr) belongs to.
+  // When the last snapshot is already in the current calendar month (e.g. a
+  // 2027-01-01 column viewed on 2027-01-02), always patch `last` in place so
+  // Growth & Benchmark's live overlay and Periodic Performance stay identical.
+  const sameCalMonth = lastColDate.slice(0, 7) === todayStr.slice(0, 7);
+  const liveYM = _snapshotPeriodYM(lastColDate, todayStr);
+  const liveKey = bucketOf(liveYM);
+  const isNewBucket = !sameCalMonth && liveKey > last.label;
 
   let unbucketedRupees = 0;
-  if (lastColDate) {
-    (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
-      if (t.date > lastColDate && t.date <= todayStr) {
-        unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
-      }
+  (typeof transactions !== 'undefined' ? transactions : []).forEach(t => {
+    if (t.date > lastColDate && t.date <= todayStr) {
+      unbucketedRupees += t.type === 'sell' ? -t.amount : t.amount;
+    }
+  });
+  (typeof balances !== 'undefined' ? balances : []).forEach(b => {
+    if (b.date > lastColDate && b.date <= todayStr) {
+      unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
+    }
+  });
+
+  const closeNW = (typeof portfolioSummary !== 'undefined' && portfolioSummary?.total_net_worth_lakhs != null)
+    ? portfolioSummary.total_net_worth_lakhs : lastColNW;
+
+  if (isNewBucket) {
+    // e.g. last snapshot is 2026-12-01 (covered Nov 2026) and today is 2027-01-02:
+    // Q/H/Y fold Dec into 2026 Q4 / 2026 H2 / 2026 below, while M appends 2026-12*
+    // so Monthly sums identically to Quarterly, Half-Yearly, and Yearly.
+    const openNW = lastColNW;
+    const newInv = unbucketedRupees / 100000;
+    const deltaNW = closeNW - openNW;
+    const mktRet = deltaNW - newInv;
+    last.isPartial = false;
+    buckets.push({
+      label: liveKey,
+      shortLbl: liveKey,
+      openDate: lastColDate,
+      closeDate: todayStr,
+      openNW, closeNW, deltaNW,
+      newInv, mktRet,
+      deltaNWPct: openNW ? (deltaNW / openNW) * 100 : 0,
+      mktRetPct: openNW ? (mktRet / openNW) * 100 : 0,
+      isPartial: true,
     });
-    (typeof balances !== 'undefined' ? balances : []).forEach(b => {
-      if (b.date > lastColDate && b.date <= todayStr) {
-        unbucketedRupees += b.component === 'LOAN-HOME' ? Math.max(0, b.contribution || 0) : (b.contribution || 0);
-      }
-    });
+    return;
   }
 
-  const newInv = last.newInv + (unbucketedRupees / 100000);
-  const closeNW = (typeof portfolioSummary !== 'undefined' && portfolioSummary?.total_net_worth_lakhs != null)
-    ? portfolioSummary.total_net_worth_lakhs : last.closeNW;
+  if (!sameCalMonth && liveKey !== last.label) return;
 
+  const newInv = last.newInv + (unbucketedRupees / 100000);
   last.closeNW = closeNW;
   last.closeDate = todayStr;
-  if (gran === 'M' && last.openDate) last.shortLbl = _snapshotPeriodYM(last.openDate, todayStr);
   last.deltaNW = closeNW - last.openNW;
   last.newInv = newInv;
   last.mktRet = last.deltaNW - newInv;
@@ -7337,11 +7400,22 @@ function renderPeriodicPerformance(gran) {
     const nwDelta   = a.deltaNWPct - b.deltaNWPct;
     const mktDelta  = a.mktRetPct  - b.mktRetPct;
     const invDelta  = a.newInv     - b.newInv;
+    const aName = _formatBucketPeriodName(a, _periodicGran);
+    const bName = _formatBucketPeriodName(b, _periodicGran);
+    const aSpan = (a.openDate && a.closeDate) ? `${_formatBucketDateShort(a.openDate)} – ${_formatBucketDateShort(a.closeDate)}` : '';
+    const bSpan = (b.openDate && b.closeDate) ? `${_formatBucketDateShort(b.openDate)} – ${_formatBucketDateShort(b.closeDate)}` : '';
     return `
     <div class="periodic-comp-card">
-      <div class="periodic-comp-title">${label}</div>
+      <div class="periodic-comp-title">${aLbl}${a.isPartial ? '*' : ''} (${escapeHtml(aName)}) vs ${bLbl}${b.isPartial ? '*' : ''} (${escapeHtml(bName)})</div>
       <table class="periodic-comp-table">
-        <thead><tr><th>Metric</th><th title="${escapeAttr(bucketTitle(a))}">${aLbl}${a.isPartial ? '*' : ''}</th><th title="${escapeAttr(bucketTitle(b))}">${bLbl}${b.isPartial ? '*' : ''}</th><th>Δ</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th title="${escapeAttr(bucketTitle(a))}">${aLbl}${a.isPartial ? '*' : ''} · ${escapeHtml(aName)}${aSpan ? `<div class="periodic-th-span">${escapeHtml(aSpan)}</div>` : ''}</th>
+            <th title="${escapeAttr(bucketTitle(b))}">${bLbl}${b.isPartial ? '*' : ''} · ${escapeHtml(bName)}${bSpan ? `<div class="periodic-th-span">${escapeHtml(bSpan)}</div>` : ''}</th>
+            <th>Δ</th>
+          </tr>
+        </thead>
         <tbody>
           <tr>
             <td>NW Change</td>
